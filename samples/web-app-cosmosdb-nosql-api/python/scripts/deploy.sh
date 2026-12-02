@@ -21,10 +21,78 @@ AZURECOSMOSDB_DATABASENAME="${AZURECOSMOSDB_DATABASENAME:-vacationplanner}"
 AZURECOSMOSDB_CONTAINERNAME="${AZURECOSMOSDB_CONTAINERNAME:-activities}"
 AURECOSMOSDB_PARTITION_KEY="/username"
 
+# By default the web app reaches the Cosmos DB account with the account's primary key, which it gets in the
+# AZURECOSMOSDB_PRIMARY_KEY app setting. Set MANAGED_IDENTITY_TYPE to SystemAssigned or UserAssigned to have it
+# authenticate with Microsoft Entra ID instead, as a managed identity granted the Cosmos DB Built-in Data Contributor
+# role on the account: the key then appears nowhere.
+MANAGED_IDENTITY_TYPE="${MANAGED_IDENTITY_TYPE:-None}"
+MANAGED_IDENTITY_NAME="${PREFIX}-webapp-nosql-identity-${SUFFIX}"
+# Cosmos DB Built-in Data Contributor, a data-plane role every Cosmos DB for NoSQL account has under this id. It is a
+# role of the account (a SQL role definition), not an Azure RBAC role.
+COSMOSDB_DATA_CONTRIBUTOR_ROLE_ID='00000000-0000-0000-0000-000000000002'
+# A role is assigned to a managed identity right after the identity is created: the retries cover the time the new
+# principal takes to replicate to Microsoft Entra ID
+ROLE_ASSIGNMENT_RETRY_COUNT=5
+ROLE_ASSIGNMENT_RETRY_SLEEP=10
+
+case "$MANAGED_IDENTITY_TYPE" in
+None | SystemAssigned | UserAssigned) ;;
+*)
+	echo "MANAGED_IDENTITY_TYPE must be None, SystemAssigned or UserAssigned, not [$MANAGED_IDENTITY_TYPE]."
+	exit 1
+	;;
+esac
+
 # run-samples.sh runs this script as `bash scripts/deploy.sh` from the sample root, so relative
 # paths such as ../src must resolve against the script's own location, not the caller's directory.
 CURRENT_DIR="$(cd "$(dirname "$0")" && pwd)"
 cd "$CURRENT_DIR" || exit
+
+# Assign the Cosmos DB Built-in Data Contributor role on the whole Cosmos DB account to a principal, unless the
+# assignment already exists
+# $1: the object (principal) id of the managed identity
+# $2: the description of the managed identity, used in messages
+ensure_cosmosdb_role_assignment() {
+	local principal_id=$1
+	local principal_description=$2
+	local current attempt
+
+	echo "Checking if the $principal_description has the Cosmos DB Built-in Data Contributor role on the [$COSMOSDB_ACCOUNT_NAME] Cosmos DB account..."
+	current=$(az cosmosdb sql role assignment list \
+		--account-name "$COSMOSDB_ACCOUNT_NAME" \
+		--resource-group "$RESOURCE_GROUP_NAME" \
+		--query "length([?principalId=='$principal_id' && ends_with(roleDefinitionId, '/$COSMOSDB_DATA_CONTRIBUTOR_ROLE_ID')])" \
+		--output tsv \
+		--only-show-errors)
+
+	if [[ $current -gt 0 ]]; then
+		echo "The $principal_description already has the Cosmos DB Built-in Data Contributor role on the [$COSMOSDB_ACCOUNT_NAME] Cosmos DB account"
+		return 0
+	fi
+
+	echo "Assigning the Cosmos DB Built-in Data Contributor role to the $principal_description on the [$COSMOSDB_ACCOUNT_NAME] Cosmos DB account..."
+	for attempt in $(seq 1 "$ROLE_ASSIGNMENT_RETRY_COUNT"); do
+		# The scope "/" is the whole account: the Azure CLI turns it into the account's resource id
+		if az cosmosdb sql role assignment create \
+			--account-name "$COSMOSDB_ACCOUNT_NAME" \
+			--resource-group "$RESOURCE_GROUP_NAME" \
+			--role-definition-id "$COSMOSDB_DATA_CONTRIBUTOR_ROLE_ID" \
+			--principal-id "$principal_id" \
+			--scope "/" \
+			--only-show-errors 1>/dev/null; then
+			echo "Cosmos DB Built-in Data Contributor role successfully assigned to the $principal_description on the [$COSMOSDB_ACCOUNT_NAME] Cosmos DB account"
+			return 0
+		fi
+
+		if [ "$attempt" -lt "$ROLE_ASSIGNMENT_RETRY_COUNT" ]; then
+			echo "Attempt $attempt of $ROLE_ASSIGNMENT_RETRY_COUNT to assign the role failed; retrying in $ROLE_ASSIGNMENT_RETRY_SLEEP seconds..."
+			sleep "$ROLE_ASSIGNMENT_RETRY_SLEEP"
+		fi
+	done
+
+	echo "Failed to assign the Cosmos DB Built-in Data Contributor role to the $principal_description on the [$COSMOSDB_ACCOUNT_NAME] Cosmos DB account"
+	exit 1
+}
 
 # Validates if the resource group exists in the subscription, if not creates it
 echo "Checking if resource group [$RESOURCE_GROUP_NAME] exists..."
@@ -227,21 +295,56 @@ else
 	fi
 fi
 
-# Retrieve the primary key of the Cosmos DB account
-echo "Retrieving the primary key of the [$COSMOSDB_ACCOUNT_NAME] Cosmos DB account..."
-AZURECOSMOSDB_PRIMARY_KEY=$(az cosmosdb keys list \
-	--resource-group $RESOURCE_GROUP_NAME \
-	--name $COSMOSDB_ACCOUNT_NAME \
-	--query "primaryMasterKey" \
-	--output tsv)
+if [[ $MANAGED_IDENTITY_TYPE == "None" ]]; then
+	# Retrieve the primary key of the Cosmos DB account
+	echo "Retrieving the primary key of the [$COSMOSDB_ACCOUNT_NAME] Cosmos DB account..."
+	AZURECOSMOSDB_PRIMARY_KEY=$(az cosmosdb keys list \
+		--resource-group $RESOURCE_GROUP_NAME \
+		--name $COSMOSDB_ACCOUNT_NAME \
+		--query "primaryMasterKey" \
+		--output tsv)
 
-if [[ -n $AZURECOSMOSDB_PRIMARY_KEY ]]; then
-	echo "Successfully retrieved the primary key of the [$COSMOSDB_ACCOUNT_NAME] Cosmos DB account"
-else
-	echo "Failed to retrieve the primary key of the [$COSMOSDB_ACCOUNT_NAME] Cosmos DB account"
-	exit 1
+	if [[ -n $AZURECOSMOSDB_PRIMARY_KEY ]]; then
+		echo "Successfully retrieved the primary key of the [$COSMOSDB_ACCOUNT_NAME] Cosmos DB account"
+	else
+		echo "Failed to retrieve the primary key of the [$COSMOSDB_ACCOUNT_NAME] Cosmos DB account"
+		exit 1
+	fi
+	export AZURECOSMOSDB_PRIMARY_KEY
 fi
-export AZURECOSMOSDB_PRIMARY_KEY
+
+if [[ $MANAGED_IDENTITY_TYPE == "UserAssigned" ]]; then
+	# Create the user-assigned managed identity the web app authenticates as
+	if az identity show --name "$MANAGED_IDENTITY_NAME" --resource-group "$RESOURCE_GROUP_NAME" --only-show-errors &>/dev/null; then
+		echo "[$MANAGED_IDENTITY_NAME] managed identity already exists in the [$RESOURCE_GROUP_NAME] resource group"
+	elif az identity create \
+		--name "$MANAGED_IDENTITY_NAME" \
+		--resource-group "$RESOURCE_GROUP_NAME" \
+		--location "$LOCATION" \
+		--only-show-errors 1>/dev/null; then
+		echo "[$MANAGED_IDENTITY_NAME] managed identity successfully created in the [$RESOURCE_GROUP_NAME] resource group"
+	else
+		echo "Failed to create [$MANAGED_IDENTITY_NAME] managed identity in the [$RESOURCE_GROUP_NAME] resource group"
+		exit 1
+	fi
+
+	# tr turns the three lines into one, and drops the carriage return the Azure CLI ends each line with on Windows
+	read -r IDENTITY_ID IDENTITY_CLIENT_ID IDENTITY_PRINCIPAL_ID < <(az identity show \
+		--name "$MANAGED_IDENTITY_NAME" \
+		--resource-group "$RESOURCE_GROUP_NAME" \
+		--query "[id, clientId, principalId]" \
+		--output tsv \
+		--only-show-errors | tr -d '\r' | tr '\n' ' ')
+
+	if [[ -n $IDENTITY_PRINCIPAL_ID ]]; then
+		echo "[$MANAGED_IDENTITY_NAME] managed identity: client id [$IDENTITY_CLIENT_ID], principal id [$IDENTITY_PRINCIPAL_ID]"
+	else
+		echo "Failed to retrieve the ids of the [$MANAGED_IDENTITY_NAME] managed identity"
+		exit 1
+	fi
+
+	ensure_cosmosdb_role_assignment "$IDENTITY_PRINCIPAL_ID" "[$MANAGED_IDENTITY_NAME] managed identity"
+fi
 
 if az appservice plan show --name "$APP_SERVICE_PLAN_NAME" --resource-group "$RESOURCE_GROUP_NAME" --only-show-errors &>/dev/null; then
 	echo "App service plan [$APP_SERVICE_PLAN_NAME] already exists."
@@ -282,6 +385,44 @@ else
 		exit 1
 	fi
 fi
+
+case "$MANAGED_IDENTITY_TYPE" in
+SystemAssigned)
+	# A system-assigned identity exists only once the web app does, so it is granted its role here, well before the
+	# code is deployed: on Azure, a new role assignment takes a while to reach the data plane
+	echo "Assigning a system-assigned managed identity to the [$WEB_APP_NAME] web app..."
+	WEB_APP_PRINCIPAL_ID=$(az webapp identity assign \
+		--name "$WEB_APP_NAME" \
+		--resource-group "$RESOURCE_GROUP_NAME" \
+		--query principalId \
+		--output tsv \
+		--only-show-errors)
+
+	if [[ -n $WEB_APP_PRINCIPAL_ID ]]; then
+		echo "System-assigned managed identity of the [$WEB_APP_NAME] web app: principal id [$WEB_APP_PRINCIPAL_ID]"
+	else
+		echo "Failed to assign a system-assigned managed identity to the [$WEB_APP_NAME] web app"
+		exit 1
+	fi
+
+	ensure_cosmosdb_role_assignment "$WEB_APP_PRINCIPAL_ID" "system-assigned managed identity of the [$WEB_APP_NAME] web app"
+	;;
+UserAssigned)
+	echo "Assigning the [$MANAGED_IDENTITY_NAME] managed identity to the [$WEB_APP_NAME] web app..."
+	az webapp identity assign \
+		--name "$WEB_APP_NAME" \
+		--resource-group "$RESOURCE_GROUP_NAME" \
+		--identities "$IDENTITY_ID" \
+		--only-show-errors 1>/dev/null
+
+	if [[ $? == 0 ]]; then
+		echo "[$MANAGED_IDENTITY_NAME] managed identity successfully assigned to the [$WEB_APP_NAME] web app"
+	else
+		echo "Failed to assign the [$MANAGED_IDENTITY_NAME] managed identity to the [$WEB_APP_NAME] web app"
+		exit 1
+	fi
+	;;
+esac
 
 # Check if the Application Insights component already exists
 echo "Checking if [$APPLICATION_INSIGHTS_NAME] Application Insights component exists in the [$RESOURCE_GROUP_NAME] resource group..."
@@ -331,6 +472,14 @@ else
 	exit 1
 fi
 
+# The credential the web app reaches the Cosmos DB account with: the account key, or nothing for a system-assigned
+# identity, or the client id DefaultAzureCredential picks a user-assigned identity by
+case "$MANAGED_IDENTITY_TYPE" in
+None) COSMOSDB_CREDENTIAL_SETTINGS=(AZURECOSMOSDB_PRIMARY_KEY="$AZURECOSMOSDB_PRIMARY_KEY") ;;
+SystemAssigned) COSMOSDB_CREDENTIAL_SETTINGS=() ;;
+UserAssigned) COSMOSDB_CREDENTIAL_SETTINGS=(AZURE_CLIENT_ID="$IDENTITY_CLIENT_ID") ;;
+esac
+
 # Set the application settings of the web app. The package holds the source code, so the deployment builds it:
 # without SCM_DO_BUILD_DURING_DEPLOYMENT, az webapp deploy only copies the files and Azure serves its welcome page
 echo "Setting the application settings of the [$WEB_APP_NAME] web app..."
@@ -342,7 +491,7 @@ az webapp config appsettings set \
 	AZURECOSMOSDB_ENDPOINT=$AZURECOSMOSDB_ENDPOINT \
 	AZURECOSMOSDB_DATABASENAME=$AZURECOSMOSDB_DATABASENAME \
 	AZURECOSMOSDB_CONTAINERNAME=$AZURECOSMOSDB_CONTAINERNAME \
-	AZURECOSMOSDB_PRIMARY_KEY=$AZURECOSMOSDB_PRIMARY_KEY \
+	"${COSMOSDB_CREDENTIAL_SETTINGS[@]}" \
 	APPLICATIONINSIGHTS_CONNECTION_STRING="$APPLICATION_INSIGHTS_CONNECTION_STRING" \
 	--only-show-errors 1>/dev/null
 
@@ -353,7 +502,24 @@ else
 	exit 1
 fi
 
-# Print the names of the application settings of the web app, never their values, which include the account key
+if [[ $MANAGED_IDENTITY_TYPE != "None" ]]; then
+	# A run without a managed identity leaves the account key in the app settings, and the app would keep using it
+	echo "Removing the account key from the application settings of the [$WEB_APP_NAME] web app, if a previous run set it..."
+	az webapp config appsettings delete \
+		--resource-group $RESOURCE_GROUP_NAME \
+		--name $WEB_APP_NAME \
+		--setting-names AZURECOSMOSDB_PRIMARY_KEY \
+		--only-show-errors 1>/dev/null
+
+	if [[ $? == 0 ]]; then
+		echo "No account key is left in the application settings of the [$WEB_APP_NAME] web app"
+	else
+		echo "Failed to remove the account key from the application settings of the [$WEB_APP_NAME] web app"
+		exit 1
+	fi
+fi
+
+# Print the names of the application settings of the web app, never their values, which can include the account key
 echo "Names of the application settings of the [$WEB_APP_NAME] web app:"
 az webapp config appsettings list \
 	--resource-group $RESOURCE_GROUP_NAME \

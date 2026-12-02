@@ -11,6 +11,7 @@ The following diagram illustrates the architecture of the solution:
 - **Azure Web App**: Hosts the ASP.NET Core application
 - **Azure App Service Plan**: Provides compute resources for the web app
 - **Azure CosmosDB for NoSQL API**: Stores activity data in a CosmosDB container
+- **Managed identity (optional)**: With `MANAGED_IDENTITY_TYPE=SystemAssigned` or `UserAssigned`, the web app authenticates to the CosmosDB account with Microsoft Entra ID, as a managed identity that has the Cosmos DB Built-in Data Contributor role on the account, instead of the account key. See [Microsoft Entra ID authentication](#microsoft-entra-id-authentication)
 - **Azure Log Analytics workspace**: Centralizes the diagnostic logs and metrics of the web app, its plan and the CosmosDB account, the telemetry of Application Insights, and the audit records of the queries run on it
 - **Azure Application Insights**: A workspace-based resource that collects the requests, the calls to Azure Cosmos DB, the log records, the exceptions, the custom events and the custom metric of the web app, which the Microsoft OpenTelemetry Distro sends to the connection string of the `APPLICATIONINSIGHTS_CONNECTION_STRING` app setting. See [Application Insights](#application-insights)
 
@@ -55,6 +56,25 @@ Deploy the application to LocalStack for Azure using:
 
 > [!NOTE]
 > When you deploy the application to LocalStack for Azure for the first time, the initialization process involves downloading and building Docker images. This is a one-time operation—subsequent deployments will be significantly faster. Depending on your internet connection and system resources, this initial setup may take several minutes.
+
+### Microsoft Entra ID authentication
+
+By default, the web app reaches the CosmosDB account with the account's primary key, which the deploy script passes in the `AZURECOSMOSDB_PRIMARY_KEY` app setting. Set `MANAGED_IDENTITY_TYPE` to `SystemAssigned` or `UserAssigned` to have the web app authenticate with Microsoft Entra ID instead, with no key anywhere:
+
+```bash
+MANAGED_IDENTITY_TYPE=SystemAssigned bash scripts/deploy.sh
+MANAGED_IDENTITY_TYPE=SystemAssigned bash scripts/validate.sh
+```
+
+The deploy script then:
+
+- gives the web app a system-assigned managed identity, or creates a user-assigned managed identity, assigns it to the web app, and passes its client id in the `AZURE_CLIENT_ID` app setting
+- assigns the identity the [Cosmos DB Built-in Data Contributor](https://learn.microsoft.com/en-us/azure/cosmos-db/reference-data-plane-security#built-in-roles) role on the whole account with `az cosmosdb sql role assignment create`. It's a role of the CosmosDB account itself, not an Azure RBAC role
+- creates the database and the container beforehand, because CosmosDB refuses to let a Microsoft Entra identity create them, whatever its roles
+
+Without a key, the app passes `DefaultAzureCredential` to `CosmosClient` (see [CosmosActivityStore.cs](./src/Services/CosmosActivityStore.cs)), which gets a token for the web app's managed identity, on Azure and in the emulator alike. With the managed identity, the validation script also checks the role assignment and adds an activity through the web app, finds it on its page and deletes it. On Azure, a new role assignment can take a few minutes to take effect: the app retries its first access to the container for two minutes, and the validation script retries meanwhile.
+
+By default, the emulator serves the web app's requests whatever role its identity has. Start it with `LS_AZURE_ENFORCE_RBAC=1` to have it authorize each request against the account's role assignments, as Azure does.
 
 ## Test
 

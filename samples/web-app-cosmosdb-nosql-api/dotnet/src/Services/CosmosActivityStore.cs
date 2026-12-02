@@ -1,4 +1,5 @@
 using System.Net;
+using Azure.Identity;
 using Microsoft.Azure.Cosmos;
 using VacationPlanner.Models;
 
@@ -18,16 +19,33 @@ public sealed class CosmosActivityStore : IActivityStore
         _logger = logger;
         // Gateway mode talks plain HTTPS to the account endpoint, which is what the LocalStack emulator
         // exposes; Direct mode (the SDK default) needs the TCP replica endpoints of a real account.
-        _client = new CosmosClient(options.Endpoint, options.Key, new CosmosClientOptions
+        var clientOptions = new CosmosClientOptions
         {
             ConnectionMode = ConnectionMode.Gateway,
             LimitToEndpoint = true,
             // Distributed tracing is off by default in the GA SDK: on, each operation is an activity of an
             // Azure.Cosmos source, which the Microsoft OpenTelemetry Distro exports as a dependency.
             CosmosClientTelemetryOptions = new CosmosClientTelemetryOptions { DisableDistributedTracing = false },
-        });
+        };
+        // With the account key, the client signs its requests with it. Without one, the client authenticates with
+        // Microsoft Entra ID: DefaultAzureCredential gets a token for the web app's managed identity (the one
+        // AZURE_CLIENT_ID names, for a user-assigned identity), and the identity's Cosmos DB data-plane role decides
+        // what it may do.
+        if (options.Key is { Length: > 0 } key)
+        {
+            _client = new CosmosClient(options.Endpoint, key, clientOptions);
+        }
+        else
+        {
+            _logger.LogInformation("Authenticating to Azure Cosmos DB with Microsoft Entra ID");
+            _client = new CosmosClient(options.Endpoint, new DefaultAzureCredential(), clientOptions);
+        }
     }
 
+    /// <summary>
+    /// Reads the database and the container, and creates them only when they don't exist. A Microsoft Entra identity
+    /// can't create them (Azure refuses it whatever its roles), so the deploy script creates both.
+    /// </summary>
     public async Task InitializeAsync(CancellationToken cancellationToken)
     {
         var database = await _client.CreateDatabaseIfNotExistsAsync(_options.DatabaseName, cancellationToken: cancellationToken);
