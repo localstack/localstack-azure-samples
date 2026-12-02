@@ -1,13 +1,21 @@
 import os
 import logging
 from azure.cosmos import CosmosClient, PartitionKey, exceptions
+from azure.identity import DefaultAzureCredential
 
 # A child of the application's logger, whose records the Microsoft OpenTelemetry Distro sends to Application Insights
 logger = logging.getLogger(f"webapp.{__name__}")
 
 class CosmosDbClient:
     def __init__(self, endpoint, key, database_name, container_name):
-        self.client = CosmosClient(endpoint, credential=key)
+        # With the account key, the client signs its requests with it. Without one, the client authenticates with
+        # Microsoft Entra ID: DefaultAzureCredential gets a token for the web app's managed identity (the one AZURE_CLIENT_ID
+        # names, for a user-assigned identity), and the identity's Cosmos DB data-plane role decides what it may do
+        if key:
+            self.client = CosmosClient(endpoint, credential=key)
+        else:
+            logger.info("Authenticating to Azure Cosmos DB with Microsoft Entra ID")
+            self.client = CosmosClient(endpoint, credential=DefaultAzureCredential())
 
         self.database_name = database_name
         self.container_name = container_name
@@ -15,6 +23,8 @@ class CosmosDbClient:
         self.container = None
 
     def ensure_initialized(self):
+        # Each call reads the database and the container first, and creates them only when they don't exist. A Microsoft
+        # Entra identity can't create them (Azure refuses it whatever its roles), so the deploy script creates both
         if self.database is None:
             self.database = self.client.create_database_if_not_exists(self.database_name)
         if self.container is None:

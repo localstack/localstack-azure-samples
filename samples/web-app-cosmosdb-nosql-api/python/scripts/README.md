@@ -69,6 +69,15 @@ Run the deployment script:
 ./deploy.sh
 ```
 
+By default, the web app reaches the CosmosDB account with its primary key. To have it authenticate with Microsoft Entra ID instead, as a managed identity with the Cosmos DB Built-in Data Contributor role on the account, set `MANAGED_IDENTITY_TYPE` to `SystemAssigned` or `UserAssigned`, and pass the same value to the validation script:
+
+```bash
+MANAGED_IDENTITY_TYPE=UserAssigned ./deploy.sh
+MANAGED_IDENTITY_TYPE=UserAssigned ./validate.sh
+```
+
+See [Microsoft Entra ID authentication](../README.md#microsoft-entra-id-authentication).
+
 ## Validation
 
 After deployment, you can use the `validate.sh` script to verify that all resources were created and configured correctly:

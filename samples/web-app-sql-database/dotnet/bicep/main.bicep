@@ -328,7 +328,7 @@ param applicationInsightsName string = ''
 
 @description('Specifies the service tier of the workspace.')
 @allowed(['Free','Standalone','PerNode','PerGB2018'])
-param logAnalyticsSku string = 'PerNode'
+param logAnalyticsSku string = 'PerGB2018'
 
 @description('Specifies the workspace data retention in days.')
 param logAnalyticsRetentionInDays int = 60

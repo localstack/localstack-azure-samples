@@ -32,8 +32,11 @@ var cosmosOptions = CosmosOptions.FromEnvironment();
 builder.Services.AddRazorPages();
 builder.Services.AddSingleton<IActivityStore>(sp =>
     new CosmosActivityStore(cosmosOptions, sp.GetRequiredService<ILogger<CosmosActivityStore>>()));
+// On Azure, a new data-plane role assignment of the app's managed identity can take a few minutes to take effect, and
+// until then Azure Cosmos DB refuses the identity: the store is tried for two minutes before the app gives up.
 builder.Services.AddHostedService(sp =>
-    new StoreInitializer(sp.GetRequiredService<IActivityStore>(), sp.GetRequiredService<ILogger<StoreInitializer>>()));
+    new StoreInitializer(sp.GetRequiredService<IActivityStore>(), sp.GetRequiredService<ILogger<StoreInitializer>>(),
+        attempts: 12, delay: TimeSpan.FromSeconds(10)));
 
 var app = builder.Build();
 
