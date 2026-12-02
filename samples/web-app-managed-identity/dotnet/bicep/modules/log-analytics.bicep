@@ -14,7 +14,7 @@ param location string = resourceGroup().location
   'PerNode'
   'PerGB2018'
 ])
-param sku string = 'PerNode'
+param sku string = 'PerGB2018'
 
 @description('Specifies the workspace data retention in days. -1 means Unlimited retention for the Unlimited Sku. 730 days is the maximum allowed for all other Skus.')
 param retentionInDays int = 60

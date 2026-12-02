@@ -925,7 +925,7 @@ if [[ $? != 0 ]]; then
 		--location "$LOCATION" \
 		--query-access "Enabled" \
 		--retention-time 30 \
-		--sku "PerNode" \
+		--sku "PerGB2018" \
 		--tags environment=test iac=az-cli \
 		--only-show-errors 1>/dev/null
 
