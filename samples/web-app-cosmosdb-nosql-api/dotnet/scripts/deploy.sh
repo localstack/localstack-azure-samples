@@ -502,19 +502,27 @@ else
 	exit 1
 fi
 
-if [[ $MANAGED_IDENTITY_TYPE != "None" ]]; then
-	# A run without a managed identity leaves the account key in the app settings, and the app would keep using it
-	echo "Removing the account key from the application settings of the [$WEB_APP_NAME] web app, if a previous run set it..."
+# The credentials a previous run with another MANAGED_IDENTITY_TYPE left in the app settings, which the app would keep
+# using: the account key of a run without a managed identity, and the client id of a user-assigned run, with which
+# DefaultAzureCredential keeps picking the user-assigned identity over the system-assigned one
+case "$MANAGED_IDENTITY_TYPE" in
+None) STALE_CREDENTIAL_SETTINGS=() ;;
+SystemAssigned) STALE_CREDENTIAL_SETTINGS=(AZURECOSMOSDB_PRIMARY_KEY AZURE_CLIENT_ID) ;;
+UserAssigned) STALE_CREDENTIAL_SETTINGS=(AZURECOSMOSDB_PRIMARY_KEY) ;;
+esac
+
+if [[ ${#STALE_CREDENTIAL_SETTINGS[@]} -gt 0 ]]; then
+	echo "Removing [${STALE_CREDENTIAL_SETTINGS[*]}] from the application settings of the [$WEB_APP_NAME] web app, if a previous run set them..."
 	az webapp config appsettings delete \
 		--resource-group $RESOURCE_GROUP_NAME \
 		--name $WEB_APP_NAME \
-		--setting-names AZURECOSMOSDB_PRIMARY_KEY \
+		--setting-names "${STALE_CREDENTIAL_SETTINGS[@]}" \
 		--only-show-errors 1>/dev/null
 
 	if [[ $? == 0 ]]; then
-		echo "No account key is left in the application settings of the [$WEB_APP_NAME] web app"
+		echo "No [${STALE_CREDENTIAL_SETTINGS[*]}] is left in the application settings of the [$WEB_APP_NAME] web app"
 	else
-		echo "Failed to remove the account key from the application settings of the [$WEB_APP_NAME] web app"
+		echo "Failed to remove [${STALE_CREDENTIAL_SETTINGS[*]}] from the application settings of the [$WEB_APP_NAME] web app"
 		exit 1
 	fi
 fi
