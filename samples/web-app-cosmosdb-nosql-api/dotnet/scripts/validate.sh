@@ -117,10 +117,13 @@ check_round_trip() {
 	page=$(curl --max-time 30 -s -c "$cookies" -b "$cookies" "$url/")
 	rm -f "$cookies_file"
 
-	if [[ $page == *'name="activity"'* && $page != *"data-id=\"$activity_id\""* ]]; then
+	# The app confirms the deletion on the next page, which must also have read the activities again: after a failed
+	# read it renders the form with no activities, which would hide an activity it did not delete
+	if [[ $page == *'Activity deleted.'* && $page != *'Failed to load the activities.'* &&
+		$page == *'name="activity"'* && $page != *"data-id=\"$activity_id\""* ]]; then
 		echo "The [$WEB_APP_NAME] web app deleted the [$activity] activity"
 	else
-		echo "Error: the [$WEB_APP_NAME] web app answered [$status] to the deletion of the [$activity] activity, which its page still lists"
+		echo "Error: the [$WEB_APP_NAME] web app answered [$status] to the deletion of the [$activity] activity, without confirming it or with the activity still listed"
 		exit 1
 	fi
 }
