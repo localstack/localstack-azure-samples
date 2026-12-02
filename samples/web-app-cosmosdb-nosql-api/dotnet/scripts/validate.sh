@@ -51,7 +51,7 @@ check_round_trip() {
 		--resource-group "$RESOURCE_GROUP_NAME" \
 		--query defaultHostName \
 		--output tsv \
-		--only-show-errors)
+		--only-show-errors | tr -d '\r')
 
 	if [[ -z $host_name ]]; then
 		echo "Error: no default host name found for the [$WEB_APP_NAME] web app"
@@ -191,14 +191,14 @@ if [[ $MANAGED_IDENTITY_TYPE != "None" ]]; then
 			--resource-group "$RESOURCE_GROUP_NAME" \
 			--query principalId \
 			--output tsv \
-			--only-show-errors)
+			--only-show-errors | tr -d '\r')
 	else
 		PRINCIPAL_ID=$(az identity show \
 			--name "$MANAGED_IDENTITY_NAME" \
 			--resource-group "$RESOURCE_GROUP_NAME" \
 			--query principalId \
 			--output tsv \
-			--only-show-errors)
+			--only-show-errors | tr -d '\r')
 	fi
 
 	# Check the SQL role assignments of the Cosmos DB account
@@ -215,7 +215,7 @@ if [[ $MANAGED_IDENTITY_TYPE != "None" ]]; then
 		--resource-group "$RESOURCE_GROUP_NAME" \
 		--query "length([?principalId=='$PRINCIPAL_ID' && ends_with(roleDefinitionId, '/$COSMOSDB_DATA_CONTRIBUTOR_ROLE_ID')])" \
 		--output tsv \
-		--only-show-errors)
+		--only-show-errors | tr -d '\r')
 
 	if [[ -n $PRINCIPAL_ID && $ROLE_ASSIGNMENT_COUNT -gt 0 ]]; then
 		echo -e "\nThe $MANAGED_IDENTITY_TYPE managed identity [$PRINCIPAL_ID] of the web app has the Cosmos DB Built-in Data Contributor role"
