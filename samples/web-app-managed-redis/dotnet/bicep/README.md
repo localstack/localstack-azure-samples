@@ -13,6 +13,7 @@ Before deploying this solution, ensure you have the following tools installed:
 - [Bicep extension](https://learn.microsoft.com/en-us/azure/azure-resource-manager/bicep/install#visual-studio-code-and-bicep-extension): VS Code extension for Bicep language support and IntelliSense
 - [Docker](https://docs.docker.com/get-docker/): Container runtime required for LocalStack
 - [Azure CLI](https://learn.microsoft.com/en-us/cli/azure/install-azure-cli): Azure command-line interface, which installs the [Bicep CLI](https://learn.microsoft.com/en-us/azure/azure-resource-manager/bicep/install) on first use
+- [Bicep CLI](https://learn.microsoft.com/en-us/azure/azure-resource-manager/bicep/install) 0.49.2 or later (`az bicep upgrade`): the modules use the `2026-09-01` API version of `Microsoft.Cache/redisEnterprise`, which earlier versions have no type definitions for, so they warn with BCP081 and leave the properties of these resources unchecked
 - [lstk CLI](https://docs.localstack.cloud/aws/developer-tools/running-localstack/lstk/): LocalStack command-line interface (proxies the Azure CLI via `lstk az`)
 - [.NET SDK 10.0](https://dotnet.microsoft.com/en-us/download/dotnet/10.0): .NET software development kit
 - [jq](https://jqlang.org/): JSON processor for scripting and parsing command outputs
