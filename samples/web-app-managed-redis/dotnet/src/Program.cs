@@ -44,7 +44,8 @@ builder.Services.AddSingleton<IActivityStore>(sp =>
         sp.GetRequiredService<ILogger<RedisActivityStore>>(),
         sp.GetService<StackExchangeRedisInstrumentation>()));
 // On Azure, a new access policy assignment of the app's managed identity can take a few minutes to take effect, and
-// until then Azure Managed Redis refuses the identity: the store is tried for two minutes before the app gives up.
+// until then Azure Managed Redis refuses the identity: the store is tried in the background for two minutes. Past them
+// the app logs the failure and keeps running, and /health answers 503 until Azure Managed Redis lets it in.
 builder.Services.AddHostedService(sp =>
     new StoreInitializer(sp.GetRequiredService<IActivityStore>(), sp.GetRequiredService<ILogger<StoreInitializer>>(),
         attempts: 12, delay: TimeSpan.FromSeconds(10)));
