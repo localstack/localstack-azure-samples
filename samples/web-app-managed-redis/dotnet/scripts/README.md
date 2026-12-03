@@ -76,6 +76,8 @@ MANAGED_IDENTITY_TYPE=UserAssigned ./deploy.sh
 MANAGED_IDENTITY_TYPE=UserAssigned ./validate.sh
 ```
 
+When `MANAGED_IDENTITY_TYPE` changes between runs, the script deletes the access policy assignments of the database whose object id is not the current identity's (all of them without a managed identity), so the identity of an earlier run keeps no access.
+
 See [Microsoft Entra ID authentication](../README.md#microsoft-entra-id-authentication).
 
 ## Validation

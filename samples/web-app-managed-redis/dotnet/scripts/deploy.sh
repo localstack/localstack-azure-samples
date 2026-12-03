@@ -94,6 +94,48 @@ ensure_redis_access_policy_assignment() {
 	exit 1
 }
 
+# Delete the access policy assignments of the Azure Managed Redis database whose object id is not the given one: those
+# a previous run with another MANAGED_IDENTITY_TYPE made, which would otherwise keep that identity's access.
+# $1: the object (principal) id whose assignment stays, or nothing, without a managed identity, to delete them all
+remove_stale_redis_access_policy_assignments() {
+	local principal_id=$1
+	local stale_names name
+
+	echo "Checking for access policy assignments of other principals on the [$REDIS_CLUSTER_NAME] Azure Managed Redis database..."
+	if ! stale_names=$(az redisenterprise database access-policy-assignment list \
+		--cluster-name "$REDIS_CLUSTER_NAME" \
+		--database-name "$REDIS_DATABASE_NAME" \
+		--resource-group "$RESOURCE_GROUP_NAME" \
+		--query "[?user.objectId!='$principal_id'].name" \
+		--output tsv \
+		--only-show-errors); then
+		echo "Failed to list the access policy assignments of the [$REDIS_CLUSTER_NAME] Azure Managed Redis database"
+		exit 1
+	fi
+
+	if [[ -z ${stale_names//[[:space:]]/} ]]; then
+		echo "No access policy assignment of another principal exists on the [$REDIS_CLUSTER_NAME] Azure Managed Redis database"
+		return 0
+	fi
+
+	# tr drops the carriage return the Azure CLI ends each line with on Windows
+	for name in $(tr -d '\r' <<<"$stale_names"); do
+		echo "Deleting the [$name] access policy assignment of another principal from the [$REDIS_CLUSTER_NAME] Azure Managed Redis database..."
+		if az redisenterprise database access-policy-assignment delete \
+			--cluster-name "$REDIS_CLUSTER_NAME" \
+			--database-name "$REDIS_DATABASE_NAME" \
+			--resource-group "$RESOURCE_GROUP_NAME" \
+			--access-policy-assignment-name "$name" \
+			--yes \
+			--only-show-errors 1>/dev/null; then
+			echo "[$name] access policy assignment successfully deleted from the [$REDIS_CLUSTER_NAME] Azure Managed Redis database"
+		else
+			echo "Failed to delete the [$name] access policy assignment from the [$REDIS_CLUSTER_NAME] Azure Managed Redis database"
+			exit 1
+		fi
+	done
+}
+
 # Check whether the redisenterprise extension of the Azure CLI, which provides the az redisenterprise commands, is
 # installed
 echo "Checking if the [redisenterprise] extension of the Azure CLI is installed..."
@@ -462,6 +504,14 @@ UserAssigned)
 	fi
 	;;
 esac
+
+# The principal the database lets in: none without a managed identity, else the managed identity of the web app
+case "$MANAGED_IDENTITY_TYPE" in
+None) CURRENT_PRINCIPAL_ID='' ;;
+SystemAssigned) CURRENT_PRINCIPAL_ID="$WEB_APP_PRINCIPAL_ID" ;;
+UserAssigned) CURRENT_PRINCIPAL_ID="$IDENTITY_PRINCIPAL_ID" ;;
+esac
+remove_stale_redis_access_policy_assignments "$CURRENT_PRINCIPAL_ID"
 
 # Check if the Application Insights component already exists
 echo "Checking if [$APPLICATION_INSIGHTS_NAME] Application Insights component exists in the [$RESOURCE_GROUP_NAME] resource group..."
