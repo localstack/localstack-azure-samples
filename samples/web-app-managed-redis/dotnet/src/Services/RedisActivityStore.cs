@@ -56,7 +56,7 @@ public sealed class RedisActivityStore(
         var activities = entries
             .Select(entry => JsonSerializer.Deserialize<ActivityDocument>(entry.Value.ToString())!)
             .OrderBy(document => document.Timestamp, StringComparer.Ordinal)
-            .Select(document => new Activity(document.Id, document.Activity))
+            .Select(document => new Activity(document.Id, document.Activity, document.Timestamp))
             .ToList();
 
         logger.LogInformation(

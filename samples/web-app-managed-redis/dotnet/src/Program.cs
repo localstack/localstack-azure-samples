@@ -78,7 +78,8 @@ app.MapGet("/api/activities", async (IActivityStore store, ILogger<Program> logg
     try
     {
         var activities = await store.ListAsync(cancellationToken);
-        return Results.Json(activities.Select(activity => new { id = activity.Id, activity = activity.Text }));
+        return Results.Json(activities.Select(activity =>
+            new { id = activity.Id, activity = activity.Text, timestamp = activity.Timestamp }));
     }
     catch (Exception ex) when (ex is not OperationCanceledException)
     {
