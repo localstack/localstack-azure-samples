@@ -7,8 +7,9 @@ LOCATION='westeurope'
 CURRENT_DIR="$(cd "$(dirname "$0")" && pwd)"
 
 # The web app reaches the Azure Managed Redis database with Microsoft Entra ID, as a managed identity the database's
-# default access policy is assigned to: access keys authentication is disabled and no key appears anywhere. UserAssigned (the default) creates a
-# user-assigned identity and assigns it to the web app; SystemAssigned enables the web app's own identity.
+# default access policy is assigned to: access keys authentication is disabled and no key appears anywhere.
+# UserAssigned (the default) creates a user-assigned identity and assigns it to the web app; SystemAssigned enables the
+# web app's own identity.
 MANAGED_IDENTITY_TYPE="${MANAGED_IDENTITY_TYPE:-UserAssigned}"
 
 case "$MANAGED_IDENTITY_TYPE" in
@@ -126,7 +127,8 @@ for ATTEMPT in $(seq 1 "$WEBAPP_DEPLOY_RETRY_COUNT"); do
 		break
 	fi
 	if [ "$ATTEMPT" -lt "$WEBAPP_DEPLOY_RETRY_COUNT" ]; then
-		echo "Attempt $ATTEMPT of $WEBAPP_DEPLOY_RETRY_COUNT to deploy web app [$WEB_APP_NAME] failed. Waiting [$WEBAPP_DEPLOY_RETRY_SLEEP] seconds before retry..."
+		echo "Attempt $ATTEMPT of $WEBAPP_DEPLOY_RETRY_COUNT to deploy web app [$WEB_APP_NAME] failed." \
+			"Waiting [$WEBAPP_DEPLOY_RETRY_SLEEP] seconds before retry..."
 		sleep "$WEBAPP_DEPLOY_RETRY_SLEEP"
 	fi
 done
