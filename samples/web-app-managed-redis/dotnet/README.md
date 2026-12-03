@@ -1,6 +1,6 @@
 # Azure Web App with Azure Managed Redis
 
-This sample demonstrates a ASP.NET Core Razor Pages single-page web application called *Vacation Planner* hosted on an [Azure Web App](https://learn.microsoft.com/en-us/azure/app-service/overview). The app runs on an Azure App Service Plan and stores the activities of its user in a Redis hash, one field per activity, in the database of an [Azure Managed Redis](https://learn.microsoft.com/en-us/azure/redis/overview) cluster. It reaches the database with [StackExchange.Redis](https://stackexchange.github.io/StackExchange.Redis/), over TLS, with the database's access key or, passwordless, with a managed identity through Microsoft Entra ID.
+This sample demonstrates an ASP.NET Core Razor Pages single-page web application called *Vacation Planner* hosted on an [Azure Web App](https://learn.microsoft.com/en-us/azure/app-service/overview). The app runs on an Azure App Service Plan and stores the activities of its user in a Redis hash, one field per activity, in the database of an [Azure Managed Redis](https://learn.microsoft.com/en-us/azure/redis/overview) cluster. It reaches the database with [StackExchange.Redis](https://stackexchange.github.io/StackExchange.Redis/), over TLS, with the database's access key or, passwordless, with a managed identity through Microsoft Entra ID.
 
 ## Architecture
 
@@ -145,9 +145,9 @@ The emulator lets in a token it issued whose object id an assignment of the `def
 2. Open a web browser and navigate to `http://localhost:<published-port>`.
 3. If the deployment was successful, you will see the following user interface for adding and removing activities. `http://localhost:<published-port>/api/activities` returns them as JSON, and `/health` answers whether the app reaches the database:
 
-![Architecture Diagram](./images/vacation-planner.png)
+![The Vacation Planner user interface](./images/vacation-planner.png)
 
-You can use the `call-web-app.sh` Bash script below to call the web app. The script demonstrates three methods for calling web apps:
+You can use the `call-web-app.sh` Bash script below to call the web app. The script demonstrates four methods for calling web apps:
 
 1. **Through the LocalStack for Azure emulator**: Call the web app via the emulator using its default host name. The emulator acts as a proxy to the web app.
 2. **Via localhost and host port mapped to the container's port**: Use `127.0.0.1` with the host port mapped to the container's port `80`.

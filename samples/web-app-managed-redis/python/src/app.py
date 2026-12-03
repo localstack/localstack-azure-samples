@@ -28,7 +28,6 @@ from redis_client import RedisClient
 
 app = Flask(__name__)
 app.secret_key = os.environ.get('FLASK_SECRET_KEY', os.urandom(24))
-app.debug = True
 
 logging.basicConfig(
     level=logging.INFO,
