@@ -207,8 +207,11 @@ ARM64_SAMPLE_DIRS=(
 
 # Fail loudly if an entry no longer matches a registered sample: a rename would otherwise
 # silently drop that sample's arm64 coverage while CI stays green.
+# The registered folders go to grep -q as a here-string, not a pipe: under pipefail the writers die of SIGPIPE
+# once grep -q has its match early in a long list, and the match reads as a failure (as in build-matrix.sh).
+_registered_dirs=$(printf '%s\n' "${ALL_SAMPLES[@]}" | cut -d'|' -f1 | sed -E 's#/(terraform|bicep)$##')
 for _arm64_dir in "${ARM64_SAMPLE_DIRS[@]}"; do
-  if ! printf '%s\n' "${ALL_SAMPLES[@]}" | cut -d'|' -f1 | sed -E 's#/(terraform|bicep)$##' | grep -qxF "$_arm64_dir"; then
+  if ! grep -qxF "$_arm64_dir" <<<"$_registered_dirs"; then
     echo >&2 "ARM64_SAMPLE_DIRS entry '$_arm64_dir' matches no registered sample - fix the path or remove the entry."
     exit 1
   fi
