@@ -11,6 +11,17 @@ logger = logging.getLogger(f"webapp.{__name__}")
 # The scope of a Microsoft Entra token for Azure Managed Redis
 REDIS_TOKEN_SCOPE = "https://redis.azure.com/.default"
 
+# Writes a field of a hash only while the field exists, in one atomic step: an update never brings back an activity
+# deleted since it was read. KEYS[1] is the hash, ARGV[1] the field and ARGV[2] its new value; it returns 1 when it
+# wrote the field, 0 when the field was gone.
+UPDATE_IF_EXISTS_SCRIPT = """
+if redis.call('HEXISTS', KEYS[1], ARGV[1]) == 1 then
+    redis.call('HSET', KEYS[1], ARGV[1], ARGV[2])
+    return 1
+end
+return 0
+"""
+
 
 class RedisClient:
     """The activities of a user, as the fields of one Redis hash: the id of each activity names a field, whose value
@@ -31,6 +42,7 @@ class RedisClient:
                 host=host, port=port, ssl=True, credential_provider=credential_provider, decode_responses=True
             )
         self.key = f"vacationplanner:activities:{username}"
+        self.update_if_exists = self.client.register_script(UPDATE_IF_EXISTS_SCRIPT)
 
     @classmethod
     def from_env(cls, username: str) -> "RedisClient":
@@ -59,7 +71,8 @@ class RedisClient:
             return None
         document = json.loads(value)
         document.update(updates)
-        self.client.hset(self.key, doc_id, json.dumps(document))
+        if not self.update_if_exists(keys=[self.key], args=[doc_id, json.dumps(document)]):
+            return None
         return document
 
     def delete_document_by_id(self, doc_id: str) -> bool:

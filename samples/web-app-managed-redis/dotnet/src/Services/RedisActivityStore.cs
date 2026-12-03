@@ -15,6 +15,17 @@ public sealed class RedisActivityStore(
     ILogger<RedisActivityStore> logger,
     StackExchangeRedisInstrumentation? instrumentation = null) : IActivityStore, IAsyncDisposable
 {
+    // Writes a field of a hash only while the field exists, in one atomic step: an update never brings back an activity
+    // deleted since it was read. KEYS[1] is the hash, ARGV[1] the field and ARGV[2] its new value; it returns 1 when it
+    // wrote the field, 0 when the field was gone.
+    private const string UpdateIfExistsScript = """
+        if redis.call('HEXISTS', KEYS[1], ARGV[1]) == 1 then
+            redis.call('HSET', KEYS[1], ARGV[1], ARGV[2])
+            return 1
+        end
+        return 0
+        """;
+
     private readonly RedisKey _key = $"vacationplanner:activities:{options.Username}";
     private readonly SemaphoreSlim _connecting = new(1, 1);
     private ConnectionMultiplexer? _connection;
@@ -83,7 +94,13 @@ public sealed class RedisActivityStore(
 
         var document = JsonSerializer.Deserialize<ActivityDocument>(value.ToString())!;
         document.Activity = text;
-        await database.HashSetAsync(_key, id, JsonSerializer.Serialize(document));
+        var written = await database.ScriptEvaluateAsync(
+            UpdateIfExistsScript, new RedisKey[] { _key }, new RedisValue[] { id, JsonSerializer.Serialize(document) });
+        if ((int)written == 0)
+        {
+            return false;
+        }
+
         logger.LogInformation("Updated item {Id} in hash '{Key}'", id, _key.ToString());
         ActivityTelemetry.Track(logger, "ActivityUpdated", "update", id);
         return true;
