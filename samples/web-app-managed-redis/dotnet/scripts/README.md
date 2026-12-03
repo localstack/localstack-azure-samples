@@ -2,6 +2,8 @@
 
 This directory includes Bash scripts designed for deploying and testing the sample Web App utilizing the `lstk` CLI. For further details about the sample application, refer to the [Azure Web App with Azure Managed Redis](../README.md).
 
+The `run-samples.sh` entries of these scripts, `deploy.sh` with the default `MANAGED_IDENTITY_TYPE` (`None`) followed by `validate.sh`, `call-web-app.sh`, `query-telemetry.sh` and `query-logs-and-metrics.sh`, and `deploy.sh` then `validate.sh` with `SystemAssigned` and with `UserAssigned`, have been validated against the LocalStack for Azure emulator; they have not been run against real Azure yet.
+
 ## Prerequisites
 
 Before deploying this solution, ensure you have the following tools installed:

@@ -2,6 +2,8 @@
 
 This sample demonstrates an ASP.NET Core Razor Pages single-page web application called *Vacation Planner* hosted on an [Azure Web App](https://learn.microsoft.com/en-us/azure/app-service/overview). The app runs on an Azure App Service Plan and stores the activities of its user in a Redis hash, one field per activity, in the database of an [Azure Managed Redis](https://learn.microsoft.com/en-us/azure/redis/overview) cluster. It reaches the database with [StackExchange.Redis](https://stackexchange.github.io/StackExchange.Redis/), over TLS, with the database's access key or, passwordless, with a managed identity through Microsoft Entra ID.
 
+Every `run-samples.sh` entry of the .NET sample has been validated against the LocalStack for Azure emulator: the Azure CLI scripts with `MANAGED_IDENTITY_TYPE` set to `None`, `SystemAssigned` and `UserAssigned`, and the Bicep and Terraform deployments with `SystemAssigned` and `UserAssigned`; the sample has not been run against real Azure yet.
+
 ## Architecture
 
 The following diagram illustrates the architecture of the solution:

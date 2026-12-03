@@ -2,6 +2,8 @@
 
 This directory contains the Bicep template and a deployment script for provisioning the sample in LocalStack for Azure or in Azure. Refer to the [Azure Web App with Azure Managed Redis](../README.md) guide for details about the sample application.
 
+The `run-samples.sh` entries of this deployment, `deploy.sh` with `MANAGED_IDENTITY_TYPE` set to `SystemAssigned` and to `UserAssigned`, each followed by `../scripts/validate.sh`, `../scripts/query-telemetry.sh` and `../scripts/query-logs-and-metrics.sh`, have been validated against the LocalStack for Azure emulator; the deployment has not been run against real Azure yet.
+
 ## Prerequisites
 
 Before deploying this solution, ensure you have the following tools installed:
