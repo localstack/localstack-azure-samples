@@ -203,6 +203,17 @@ else
 	exit 1
 fi
 
+# On Windows, Git Bash and MSYS2 shells pass a path such as /tmp/... unconverted to Windows programs
+# (az, curl, jq, python, docker) when MSYS_NO_PATHCONV=1 is set, as the README asks. cygpath, which
+# those shells provide, returns the C:/... form those programs can open; elsewhere the path is unchanged.
+native_path() {
+	if command -v cygpath >/dev/null 2>&1; then
+		cygpath -m "$1"
+	else
+		echo "$1"
+	fi
+}
+
 # Call the gateway with the subscription key, waiting as long as the gateway asks when it answers 429 (the API allows
 # ten calls a minute per subscription)
 # $1: the URL
@@ -210,7 +221,8 @@ call_api() {
 	local url=$1
 	local headers_file
 	headers_file=$(mktemp)
-	STATUS_CODE=$(curl --max-time 30 --silent --output /dev/null --dump-header "$headers_file" --write-out "%{http_code}" \
+	STATUS_CODE=$(curl --max-time 30 --silent --output /dev/null --write-out "%{http_code}" \
+		--dump-header "$(native_path "$headers_file")" \
 		--header "Ocp-Apim-Subscription-Key: $KEY" "$url")
 	if [[ $STATUS_CODE == 429 ]]; then
 		RETRY_AFTER=$(grep -i "^retry-after:" "$headers_file" | tr -d '\r' | awk '{print $2}')
