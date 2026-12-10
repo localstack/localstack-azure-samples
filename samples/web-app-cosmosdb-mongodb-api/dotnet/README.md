@@ -32,7 +32,6 @@ The web app enables users to plan and manage vacation activities, with all data 
 - [lstk CLI](https://docs.localstack.cloud/aws/developer-tools/running-localstack/lstk/)
 - [Azure Subscription](https://azure.microsoft.com/free/)
 - [Azure CLI](https://learn.microsoft.com/en-us/cli/azure/install-azure-cli)
-- [mongosh](https://www.mongodb.com/docs/mongodb-shell/install/): the MongoDB Shell, with which the deployment seeds the collection with sample activities
 - [.NET SDK 10.0](https://dotnet.microsoft.com/en-us/download/dotnet/10.0)
 - [ASP.NET Core](https://learn.microsoft.com/en-us/aspnet/core/)
 - [MongoDB C# Driver](https://www.mongodb.com/docs/drivers/csharp/current/)
@@ -81,7 +80,7 @@ All deployment methods have been fully tested against Azure and the LocalStack f
 
 1. Retrieve the host port Docker maps to the port the Web App listens on in its container, for example with `docker port <container-name>` (the container's name starts with `ls-<web-app-name>`). Do not assume port 80: the app listens on the port its `WEBSITES_PORT` app setting names, when it has one.
 2. Open a web browser and navigate to `http://localhost:<published-port>`.
-3. If the deployment was successful, you will see the following user interface for adding and removing activities. The deployment seeds the `activities` collection with nine sample activities of `paolo`, the user the web app shows; a second deployment inserts only the missing ones:
+3. If the deployment was successful, you will see the following user interface for adding and removing activities:
 
 ![Architecture Diagram](./images/vacation-planner.png)
 

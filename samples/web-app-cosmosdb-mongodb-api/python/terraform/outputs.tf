@@ -10,18 +10,6 @@ output "cosmosdb_document_endpoint" {
   value = module.cosmosdb_mongodb.endpoint
 }
 
-output "cosmosdb_database_name" {
-  value = module.cosmosdb_mongodb.database_name
-}
-
-output "cosmosdb_collection_name" {
-  value = module.cosmosdb_mongodb.collection_name
-}
-
-output "login_name" {
-  value = var.login_name
-}
-
 output "app_service_plan_name" {
   value = module.app_service_plan.name
 }

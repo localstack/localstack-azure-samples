@@ -61,97 +61,11 @@ fi
 RESOURCE_GROUP_NAME=$(terraform output -raw resource_group_name)
 WEB_APP_NAME=$(terraform output -raw web_app_name)
 ACCOUNT_NAME=$(terraform output -raw cosmosdb_account_name)
-DATABASE_NAME=$(terraform output -raw cosmosdb_database_name)
-COLLECTION_NAME=$(terraform output -raw cosmosdb_collection_name)
-LOGIN_NAME=$(terraform output -raw login_name)
 
 if [[ -z "$RESOURCE_GROUP_NAME" || -z "$WEB_APP_NAME" || -z "$ACCOUNT_NAME" ]]; then
 	echo "Resource Group Name, Web App Name, or Cosmos DB Account Name is empty. Exiting."
 	exit 1
 fi
-
-if [[ -z "$DATABASE_NAME" || "$DATABASE_NAME" == "null" || -z "$COLLECTION_NAME" || "$COLLECTION_NAME" == "null" || -z "$LOGIN_NAME" || "$LOGIN_NAME" == "null" ]]; then
-	echo "The database name, the collection name or the login name is empty. Exiting."
-	exit 1
-fi
-
-# The connection string of the account, which the script seeds the collection with
-echo "Retrieving the connection string of the [$ACCOUNT_NAME] Cosmos DB account to seed the [$COLLECTION_NAME] collection..."
-COSMOSDB_CONNECTION_STRING=$(az cosmosdb keys list \
-	--name "$ACCOUNT_NAME" \
-	--resource-group "$RESOURCE_GROUP_NAME" \
-	--type connection-strings \
-	--query "connectionStrings[0].connectionString" \
-	--output tsv \
-	--only-show-errors | tr -d '\r')
-
-if [[ -z $COSMOSDB_CONNECTION_STRING ]]; then
-	echo "Failed to retrieve the connection string of the [$ACCOUNT_NAME] Cosmos DB account"
-	exit 1
-fi
-
-# Seed the collection with sample activities, as the other samples seed their databases, so that the web app shows some
-# on its first start. The activities belong to the user the web app shows, the one its LOGIN_NAME app setting names.
-# Every activity has a fixed _id, so a second run finds the ones already there and inserts only the missing ones. On
-# Azure the MongoDB endpoint of a new account can take a few minutes to serve the server version the account reports,
-# and mongosh refuses the older one meanwhile: the retries cover that time.
-SAMPLE_ACTIVITIES=(
-	"pisa|Visit the Leaning Tower in Pisa"
-	"volterra|Explore Etruscan walls in Volterra"
-	"san-gimignano|Climb Torre Grossa in San Gimignano"
-	"siena|Walk across Piazza del Campo in Siena"
-	"montalcino|Taste Brunello wine in Montalcino"
-	"pienza|Sample Pecorino cheese in Pienza"
-	"florence|Admire Michelangelo's David in Florence"
-	"viareggio-beach|Relax by the beach in Viareggio"
-	"viareggio-promenade|Stroll along the Viareggio promenade"
-)
-SEED_RETRY_COUNT=30
-SEED_RETRY_SLEEP=10
-
-if ! command -v mongosh &>/dev/null; then
-	echo "mongosh, the MongoDB Shell, seeds the [$COLLECTION_NAME] collection with sample activities, but it is not installed: see https://www.mongodb.com/docs/mongodb-shell/install/"
-	exit 1
-fi
-
-# An id shaped like the ones the web app makes, a hex MD5 hash, here of the user name, the activity name and "_seed"
-SAMPLE_DOCUMENTS='[]'
-for SAMPLE_ACTIVITY in "${SAMPLE_ACTIVITIES[@]}"; do
-	SAMPLE_ID=$(printf '%s' "${LOGIN_NAME}_${SAMPLE_ACTIVITY%%|*}_seed" | openssl dgst -md5 -r | cut -c1-32)
-	SAMPLE_DOCUMENTS=$(jq -c --arg id "$SAMPLE_ID" --arg activity "${SAMPLE_ACTIVITY#*|}" \
-		'. + [{_id: $id, activity: $activity}]' <<<"$SAMPLE_DOCUMENTS")
-done
-
-echo "Seeding the [$COLLECTION_NAME] collection of the [$DATABASE_NAME] database with sample activities..."
-for SEED_ATTEMPT in $(seq 1 "$SEED_RETRY_COUNT"); do
-	# mongosh reads the names and the activities from the environment, and exits with an error when a write fails. The
-	# filter holds the shard key, username, which an upsert into a sharded collection needs.
-	if SAMPLE_DOCUMENTS="$SAMPLE_DOCUMENTS" \
-		SAMPLE_USERNAME="$LOGIN_NAME" \
-		SEED_DATABASE_NAME="$DATABASE_NAME" \
-		SEED_COLLECTION_NAME="$COLLECTION_NAME" \
-		mongosh "$COSMOSDB_CONNECTION_STRING" --quiet --eval '
-			const collection = db.getSiblingDB(process.env.SEED_DATABASE_NAME).getCollection(process.env.SEED_COLLECTION_NAME);
-			for (const document of JSON.parse(process.env.SAMPLE_DOCUMENTS)) {
-				const result = collection.updateOne(
-					{ _id: document._id, username: process.env.SAMPLE_USERNAME },
-					{ $setOnInsert: { activity: document.activity, timestamp: new Date().toISOString().slice(0, 19) } },
-					{ upsert: true });
-				print(result.upsertedCount === 1
-					? `Sample activity [${document._id}] inserted into the [${process.env.SEED_COLLECTION_NAME}] collection.`
-					: `Sample activity [${document._id}] already exists in the [${process.env.SEED_COLLECTION_NAME}] collection.`);
-			}'; then
-		break
-	fi
-
-	if [[ $SEED_ATTEMPT -lt $SEED_RETRY_COUNT ]]; then
-		echo "Attempt $SEED_ATTEMPT of $SEED_RETRY_COUNT to seed the [$COLLECTION_NAME] collection failed; retrying in $SEED_RETRY_SLEEP seconds..."
-		sleep "$SEED_RETRY_SLEEP"
-	else
-		echo "Failed to seed the [$COLLECTION_NAME] collection of the [$DATABASE_NAME] database with sample activities"
-		exit 1
-	fi
-done
 
 # Print the names of the application settings of the web app, never their values, which hold secrets
 echo "Retrieving the names of the application settings of the web app [$WEB_APP_NAME]..."
