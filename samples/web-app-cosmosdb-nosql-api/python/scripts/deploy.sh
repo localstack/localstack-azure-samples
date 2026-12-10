@@ -9,6 +9,9 @@ WEB_APP_NAME="${PREFIX}-webapp-nosql-${SUFFIX}"
 # The App Service plan and the Cosmos DB account are named after the web app
 APP_SERVICE_PLAN_NAME="${WEB_APP_NAME}"
 APP_SERVICE_PLAN_SKU="B1"
+# A new App Service plan is created again until it exists, for up to five minutes (see where it is created)
+APP_SERVICE_PLAN_RETRY_COUNT=10
+APP_SERVICE_PLAN_RETRY_SLEEP=30
 COSMOSDB_ACCOUNT_NAME="${WEB_APP_NAME}"
 LOG_ANALYTICS_NAME="${PREFIX}-log-analytics-${SUFFIX}"
 APPLICATION_INSIGHTS_NAME="${PREFIX}-insights-${SUFFIX}"
@@ -441,19 +444,33 @@ if az appservice plan show --name "$APP_SERVICE_PLAN_NAME" --resource-group "$RE
 else
 	# Create the App Service plan
 	echo "Creating [$APP_SERVICE_PLAN_NAME] App Service plan in the [$RESOURCE_GROUP_NAME] resource group..."
-	az appservice plan create \
-		--name $APP_SERVICE_PLAN_NAME \
-		--resource-group $RESOURCE_GROUP_NAME \
-		--sku $APP_SERVICE_PLAN_SKU \
-		--is-linux \
-		--only-show-errors 1>/dev/null
+	# On Azure the first App Service plan of a new resource group can fail after a minute while Azure still sets up its
+	# hosting environment, which then refuses every retry for a while with "Cannot acquire exclusive lock to create or
+	# update this server farm": the Azure CLI's own retries run out before that, so the script tries again, and stops as
+	# soon as the plan exists
+	for APP_SERVICE_PLAN_ATTEMPT in $(seq 1 "$APP_SERVICE_PLAN_RETRY_COUNT"); do
+		if az appservice plan create \
+			--name "$APP_SERVICE_PLAN_NAME" \
+			--resource-group "$RESOURCE_GROUP_NAME" \
+			--sku "$APP_SERVICE_PLAN_SKU" \
+			--is-linux \
+			--only-show-errors 1>/dev/null; then
+			break
+		fi
 
-	if [[ $? == 0 ]]; then
-		echo "[$APP_SERVICE_PLAN_NAME] App Service plan successfully created in the [$RESOURCE_GROUP_NAME] resource group"
-	else
-		echo "Failed to create [$APP_SERVICE_PLAN_NAME] App Service plan in the [$RESOURCE_GROUP_NAME] resource group"
-		exit 1
-	fi
+		if az appservice plan show --name "$APP_SERVICE_PLAN_NAME" --resource-group "$RESOURCE_GROUP_NAME" --only-show-errors &>/dev/null; then
+			break
+		fi
+
+		if [[ $APP_SERVICE_PLAN_ATTEMPT -lt $APP_SERVICE_PLAN_RETRY_COUNT ]]; then
+			echo "Attempt $APP_SERVICE_PLAN_ATTEMPT of $APP_SERVICE_PLAN_RETRY_COUNT to create the [$APP_SERVICE_PLAN_NAME] App Service plan failed; retrying in $APP_SERVICE_PLAN_RETRY_SLEEP seconds..."
+			sleep "$APP_SERVICE_PLAN_RETRY_SLEEP"
+		else
+			echo "Failed to create [$APP_SERVICE_PLAN_NAME] App Service plan in the [$RESOURCE_GROUP_NAME] resource group"
+			exit 1
+		fi
+	done
+	echo "[$APP_SERVICE_PLAN_NAME] App Service plan successfully created in the [$RESOURCE_GROUP_NAME] resource group"
 fi
 
 if az webapp show --name "$WEB_APP_NAME" --resource-group "$RESOURCE_GROUP_NAME" --only-show-errors &>/dev/null; then

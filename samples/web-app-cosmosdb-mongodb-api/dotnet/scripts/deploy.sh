@@ -25,6 +25,9 @@ PRIVATE_ENDPOINT_GROUP="mongodb"
 PRIVATE_DNS_ZONE_GROUP_NAME="default"
 APP_SERVICE_PLAN_NAME="${PREFIX}-app-service-plan-${SUFFIX}"
 APP_SERVICE_PLAN_SKU="S1"
+# A new App Service plan is created again until it exists, for up to five minutes (see where it is created)
+APP_SERVICE_PLAN_RETRY_COUNT=10
+APP_SERVICE_PLAN_RETRY_SLEEP=30
 WEB_APP_NAME="${PREFIX}-webapp-${SUFFIX}"
 COSMOSDB_ACCOUNT_NAME="${PREFIX}-mongodb-${SUFFIX}"
 MONGODB_API_VERSION="7.0"
@@ -707,20 +710,34 @@ if az appservice plan show --name "$APP_SERVICE_PLAN_NAME" --resource-group "$RE
 else
 	# Create app service plan
 	echo "Creating app service plan [$APP_SERVICE_PLAN_NAME]..."
-	az appservice plan create \
-		--resource-group "$RESOURCE_GROUP_NAME" \
-		--name "$APP_SERVICE_PLAN_NAME" \
-		--location "$LOCATION" \
-		--sku "$APP_SERVICE_PLAN_SKU" \
-		--is-linux \
-		--only-show-errors 1>/dev/null
+	# On Azure the first App Service plan of a new resource group can fail after a minute while Azure still sets up its
+	# hosting environment, which then refuses every retry for a while with "Cannot acquire exclusive lock to create or
+	# update this server farm": the Azure CLI's own retries run out before that, so the script tries again, and stops as
+	# soon as the plan exists
+	for APP_SERVICE_PLAN_ATTEMPT in $(seq 1 "$APP_SERVICE_PLAN_RETRY_COUNT"); do
+		if az appservice plan create \
+			--resource-group "$RESOURCE_GROUP_NAME" \
+			--name "$APP_SERVICE_PLAN_NAME" \
+			--location "$LOCATION" \
+			--sku "$APP_SERVICE_PLAN_SKU" \
+			--is-linux \
+			--only-show-errors 1>/dev/null; then
+			break
+		fi
 
-	if [ $? -eq 0 ]; then
-		echo "app service plan [$APP_SERVICE_PLAN_NAME] created successfully."
-	else
-		echo "Failed to create app service plan [$APP_SERVICE_PLAN_NAME]."
-		exit 1
-	fi
+		if az appservice plan show --name "$APP_SERVICE_PLAN_NAME" --resource-group "$RESOURCE_GROUP_NAME" --only-show-errors &>/dev/null; then
+			break
+		fi
+
+		if [[ $APP_SERVICE_PLAN_ATTEMPT -lt $APP_SERVICE_PLAN_RETRY_COUNT ]]; then
+			echo "Attempt $APP_SERVICE_PLAN_ATTEMPT of $APP_SERVICE_PLAN_RETRY_COUNT to create the [$APP_SERVICE_PLAN_NAME] App Service plan failed; retrying in $APP_SERVICE_PLAN_RETRY_SLEEP seconds..."
+			sleep "$APP_SERVICE_PLAN_RETRY_SLEEP"
+		else
+			echo "Failed to create app service plan [$APP_SERVICE_PLAN_NAME]."
+			exit 1
+		fi
+	done
+	echo "app service plan [$APP_SERVICE_PLAN_NAME] created successfully."
 fi
 
 # Get the app service plan resource id
