@@ -13,6 +13,8 @@ Before deploying this solution, ensure you have the following tools installed:
 - [Azure CLI](https://learn.microsoft.com/en-us/cli/azure/install-azure-cli): Azure command-line interface
 - [lstk CLI](https://docs.localstack.cloud/aws/developer-tools/running-localstack/lstk/): LocalStack command-line interface (proxies the Azure CLI via `lstk az`)
 - [Python](https://www.python.org/downloads/): Python runtime (version 3.12 or above)
+- [jq](https://jqlang.org/): JSON processor for scripting and parsing command outputs
+- [OpenSSL](https://www.openssl.org/) and [curl](https://curl.se/): sign and send the requests with which the deployment seeds the container with sample activities
 
 ### Installing lstk CLI
 

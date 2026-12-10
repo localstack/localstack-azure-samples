@@ -20,6 +20,7 @@ The following diagram illustrates the architecture of the solution:
 - [lstk CLI](https://docs.localstack.cloud/aws/developer-tools/running-localstack/lstk/)
 - [Azure Subscription](https://azure.microsoft.com/free/)
 - [Azure CLI](https://learn.microsoft.com/en-us/cli/azure/install-azure-cli)
+- [OpenSSL](https://www.openssl.org/) and [curl](https://curl.se/): sign and send the requests with which the deployment seeds the container with sample activities
 - [Terraform](https://developer.hashicorp.com/terraform/downloads), if you plan to install the sample via Terraform.
 - [Python 3.11+](https://www.python.org/downloads/)
 - [Flask](https://flask.palletsprojects.com/)
@@ -96,7 +97,7 @@ By default, the emulator serves the web app's requests whatever role its identit
 
 1. Retrieve the host port Docker maps to the port the Web App listens on in its container, for example with `docker port <container-name>` (the container's name starts with `ls-<web-app-name>`). Do not assume port 80: the app listens on the port its `WEBSITES_PORT` app setting names, when it has one.
 2. Open a web browser and navigate to `http://localhost:<published-port>`.
-3. If the deployment was successful, you will see the following user interface for adding and removing activities:
+3. If the deployment was successful, you will see the following user interface for adding and removing activities. The deployment seeds the `activities` container with nine sample activities of `alex`, the user the web app shows; a second deployment inserts only the missing ones:
 
 ![Architecture Diagram](./images/vacation-planner.png)
 
