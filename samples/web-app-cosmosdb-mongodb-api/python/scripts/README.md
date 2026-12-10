@@ -13,6 +13,7 @@ Before deploying this solution, ensure you have the following tools installed:
 - [lstk CLI](https://docs.localstack.cloud/aws/developer-tools/running-localstack/lstk/): LocalStack command-line interface (proxies the Azure CLI via `lstk az`)
 - [Python](https://www.python.org/downloads/): Python runtime (version 3.12 or above)
 - [jq](https://jqlang.org/): JSON processor for scripting and parsing command outputs
+- [mongosh](https://www.mongodb.com/docs/mongodb-shell/install/): the MongoDB Shell, with which the deployment seeds the collection with sample activities
 
 ### Installing lstk CLI
 

@@ -183,6 +183,29 @@ jobs:
           sudo apt-get install -y jq zip unixodbc-dev libsnappy-dev default-mysql-client postgresql-client
           find . -name "*.sh" -exec chmod +x {} +
 
+      - name: Install mongosh
+        # The Azure Cosmos DB for MongoDB samples seed their collection with mongosh, the MongoDB Shell, which the
+        # Ubuntu runner images do not ship (the Windows ones do). The release is pinned with its SHA-256 per arch.
+        if: matrix.os == 'linux'
+        env:
+          MONGOSH_VERSION: 2.14.3
+          MONGOSH_SHA256_X64: 2f9082b19c3daa4469865cb2d13ba64eea9f5b447371ecd25f175bb99320d575
+          MONGOSH_SHA256_ARM64: 47ce1c6b6aa22c58118416f6423237093bf67886b56998fae4dd8430b369b667
+          ARCH: ${{ matrix.arch }}
+        run: |
+          if [[ "$ARCH" == "arm64" ]]; then
+            mongosh_arch=arm64 mongosh_sha256="$MONGOSH_SHA256_ARM64"
+          else
+            mongosh_arch=x64 mongosh_sha256="$MONGOSH_SHA256_X64"
+          fi
+          archive="$RUNNER_TEMP/mongosh.tgz"
+          curl --silent --show-error --fail --location --retry 3 --output "$archive" \
+            "https://github.com/mongodb-js/mongosh/releases/download/v${MONGOSH_VERSION}/mongosh-${MONGOSH_VERSION}-linux-${mongosh_arch}.tgz"
+          echo "${mongosh_sha256}  $archive" | sha256sum --check
+          tar -xzf "$archive" -C "$RUNNER_TEMP"
+          echo "$RUNNER_TEMP/mongosh-${MONGOSH_VERSION}-linux-${mongosh_arch}/bin" >> "$GITHUB_PATH"
+          "$RUNNER_TEMP/mongosh-${MONGOSH_VERSION}-linux-${mongosh_arch}/bin/mongosh" --version
+
       - name: Install Azure CLI
         # SHORTCUT: runner image ubuntu22/20260810.260 bumped the preinstalled az to
         # 2.89.0, whose `az mysql flexible-server firewall-rule create` payload the
@@ -588,6 +611,7 @@ jobs:
           psql --version
           mysql --version
           sqlcmd --version
+          mongosh --version
           java -version 2>&1 | sed -n 1p
           (unset MSYS_NO_PATHCONV; mvn -v) | sed -n 1p
           dotnet --version

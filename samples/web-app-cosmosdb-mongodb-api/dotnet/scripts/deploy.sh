@@ -267,6 +267,69 @@ else
 	exit 1
 fi
 
+# Seed the collection with sample activities, as the other samples seed their databases, so that the web app shows some
+# on its first start. The activities belong to the user the web app shows, the one its LOGIN_NAME app setting names.
+# Every activity has a fixed _id, so a second run finds the ones already there and inserts only the missing ones. On
+# Azure the MongoDB endpoint of a new account can take a few minutes to serve the server version the account reports,
+# and mongosh refuses the older one meanwhile: the retries cover that time.
+SAMPLE_ACTIVITIES=(
+	"pisa|Visit the Leaning Tower in Pisa"
+	"volterra|Explore Etruscan walls in Volterra"
+	"san-gimignano|Climb Torre Grossa in San Gimignano"
+	"siena|Walk across Piazza del Campo in Siena"
+	"montalcino|Taste Brunello wine in Montalcino"
+	"pienza|Sample Pecorino cheese in Pienza"
+	"florence|Admire Michelangelo's David in Florence"
+	"viareggio-beach|Relax by the beach in Viareggio"
+	"viareggio-promenade|Stroll along the Viareggio promenade"
+)
+SEED_RETRY_COUNT=30
+SEED_RETRY_SLEEP=10
+
+if ! command -v mongosh &>/dev/null; then
+	echo "mongosh, the MongoDB Shell, seeds the [$COLLECTION_NAME] collection with sample activities, but it is not installed: see https://www.mongodb.com/docs/mongodb-shell/install/"
+	exit 1
+fi
+
+# An id shaped like the ones the web app makes, a hex MD5 hash, here of the user name, the activity name and "_seed"
+SAMPLE_DOCUMENTS='[]'
+for SAMPLE_ACTIVITY in "${SAMPLE_ACTIVITIES[@]}"; do
+	SAMPLE_ID=$(printf '%s' "${LOGIN_NAME}_${SAMPLE_ACTIVITY%%|*}_seed" | openssl dgst -md5 -r | cut -c1-32)
+	SAMPLE_DOCUMENTS=$(jq -c --arg id "$SAMPLE_ID" --arg activity "${SAMPLE_ACTIVITY#*|}" \
+		'. + [{_id: $id, activity: $activity}]' <<<"$SAMPLE_DOCUMENTS")
+done
+
+echo "Seeding the [$COLLECTION_NAME] collection of the [$MONGODB_DATABASE_NAME] database with sample activities..."
+for SEED_ATTEMPT in $(seq 1 "$SEED_RETRY_COUNT"); do
+	# mongosh reads the names and the activities from the environment, and exits with an error when a write fails. The
+	# filter holds the shard key, username, which an upsert into a sharded collection needs.
+	if SAMPLE_DOCUMENTS="$SAMPLE_DOCUMENTS" \
+		SAMPLE_USERNAME="$LOGIN_NAME" \
+		SEED_DATABASE_NAME="$MONGODB_DATABASE_NAME" \
+		SEED_COLLECTION_NAME="$COLLECTION_NAME" \
+		mongosh "$COSMOSDB_CONNECTION_STRING" --quiet --eval '
+			const collection = db.getSiblingDB(process.env.SEED_DATABASE_NAME).getCollection(process.env.SEED_COLLECTION_NAME);
+			for (const document of JSON.parse(process.env.SAMPLE_DOCUMENTS)) {
+				const result = collection.updateOne(
+					{ _id: document._id, username: process.env.SAMPLE_USERNAME },
+					{ $setOnInsert: { activity: document.activity, timestamp: new Date().toISOString().slice(0, 19) } },
+					{ upsert: true });
+				print(result.upsertedCount === 1
+					? `Sample activity [${document._id}] inserted into the [${process.env.SEED_COLLECTION_NAME}] collection.`
+					: `Sample activity [${document._id}] already exists in the [${process.env.SEED_COLLECTION_NAME}] collection.`);
+			}'; then
+		break
+	fi
+
+	if [[ $SEED_ATTEMPT -lt $SEED_RETRY_COUNT ]]; then
+		echo "Attempt $SEED_ATTEMPT of $SEED_RETRY_COUNT to seed the [$COLLECTION_NAME] collection failed; retrying in $SEED_RETRY_SLEEP seconds..."
+		sleep "$SEED_RETRY_SLEEP"
+	else
+		echo "Failed to seed the [$COLLECTION_NAME] collection of the [$MONGODB_DATABASE_NAME] database with sample activities"
+		exit 1
+	fi
+done
+
 # Check if the network security group for the web app subnet already exists
 echo "Checking if [$WEB_APP_SUBNET_NSG_NAME] network security group for the web app subnet actually exists in the [$RESOURCE_GROUP_NAME] resource group..."
 az network nsg show \

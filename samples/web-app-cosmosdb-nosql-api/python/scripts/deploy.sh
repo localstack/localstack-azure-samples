@@ -313,6 +313,96 @@ if [[ $MANAGED_IDENTITY_TYPE == "None" ]]; then
 	export AZURECOSMOSDB_PRIMARY_KEY
 fi
 
+# Seed the container with sample activities, as the other samples seed their databases, so that the web app shows some
+# on its first start. The Azure CLI has no command that writes an item, so the script calls the REST API of the
+# account, signed with its primary key. Every activity has a fixed id, so a second run finds the ones already there
+# (409 Conflict) and inserts only the missing ones. The web app shows the activities of the user its LOGIN_NAME app
+# setting names; the sample leaves it unset, so the web app shows the activities of alex.
+SAMPLE_USERNAME="alex"
+SAMPLE_ACTIVITIES=(
+	"pisa|Visit the Leaning Tower in Pisa"
+	"volterra|Explore Etruscan walls in Volterra"
+	"san-gimignano|Climb Torre Grossa in San Gimignano"
+	"siena|Walk across Piazza del Campo in Siena"
+	"montalcino|Taste Brunello wine in Montalcino"
+	"pienza|Sample Pecorino cheese in Pienza"
+	"florence|Admire Michelangelo's David in Florence"
+	"viareggio-beach|Relax by the beach in Viareggio"
+	"viareggio-promenade|Stroll along the Viareggio promenade"
+)
+SEED_RETRY_COUNT=5
+SEED_RETRY_SLEEP=10
+
+echo "Retrieving the primary key of the [$COSMOSDB_ACCOUNT_NAME] Cosmos DB account to seed the [$AZURECOSMOSDB_CONTAINERNAME] container..."
+SEED_ACCOUNT_KEY=$(az cosmosdb keys list \
+	--resource-group "$RESOURCE_GROUP_NAME" \
+	--name "$COSMOSDB_ACCOUNT_NAME" \
+	--query "primaryMasterKey" \
+	--output tsv \
+	--only-show-errors | tr -d '\r')
+
+if [[ -z $SEED_ACCOUNT_KEY ]]; then
+	echo "Failed to retrieve the primary key of the [$COSMOSDB_ACCOUNT_NAME] Cosmos DB account"
+	exit 1
+fi
+
+# The request is signed with an HMAC-SHA256 whose key is the account key decoded from base64, which openssl takes in hex
+SEED_KEY_HEX=$(printf '%s' "$SEED_ACCOUNT_KEY" | openssl base64 -d -A | od -An -v -tx1 | tr -d ' \n')
+SEED_ENDPOINT=$(printf '%s' "$AZURECOSMOSDB_ENDPOINT" | tr -d '\r')
+SEED_RESOURCE_LINK="dbs/$AZURECOSMOSDB_DATABASENAME/colls/$AZURECOSMOSDB_CONTAINERNAME"
+SEED_PARTITION_KEY=$(jq -cn --arg username "$SAMPLE_USERNAME" '[$username]')
+
+echo "Seeding the [$AZURECOSMOSDB_CONTAINERNAME] container of the [$AZURECOSMOSDB_DATABASENAME] database with sample activities..."
+for SAMPLE_ACTIVITY in "${SAMPLE_ACTIVITIES[@]}"; do
+	# An id shaped like the ones the web app makes, a hex MD5 hash, here of the user name, the activity name and "_seed"
+	SAMPLE_ID=$(printf '%s' "${SAMPLE_USERNAME}_${SAMPLE_ACTIVITY%%|*}_seed" | openssl dgst -md5 -r | cut -c1-32)
+	SAMPLE_DOCUMENT=$(jq -cn \
+		--arg id "$SAMPLE_ID" \
+		--arg username "$SAMPLE_USERNAME" \
+		--arg activity "${SAMPLE_ACTIVITY#*|}" \
+		--arg timestamp "$(date -u +%Y-%m-%dT%H:%M:%S)" \
+		'{id: $id, username: $username, activity: $activity, timestamp: $timestamp}')
+
+	for SEED_ATTEMPT in $(seq 1 "$SEED_RETRY_COUNT"); do
+		# The signature covers the verb, the resource type, the link of the container and the date, all but the link
+		# in lower case, and the token goes URL-encoded in the Authorization header
+		SEED_DATE=$(LC_ALL=C date -u '+%a, %d %b %Y %H:%M:%S GMT')
+		SEED_SIGNATURE=$(printf 'post\ndocs\n%s\n%s\n\n' "$SEED_RESOURCE_LINK" "$(printf '%s' "$SEED_DATE" | tr '[:upper:]' '[:lower:]')" |
+			openssl dgst -sha256 -mac HMAC -macopt "hexkey:$SEED_KEY_HEX" -binary | openssl base64 -A)
+		SEED_AUTHORIZATION=$(printf 'type=master&ver=1.0&sig=%s' "$SEED_SIGNATURE" |
+			sed -e 's/%/%25/g' -e 's/&/%26/g' -e 's/=/%3D/g' -e 's/+/%2B/g' -e 's#/#%2F#g')
+		SEED_RESPONSE=$(curl --silent --show-error \
+			--request POST "${SEED_ENDPOINT%/}/$SEED_RESOURCE_LINK/docs" \
+			--header "Authorization: $SEED_AUTHORIZATION" \
+			--header "x-ms-date: $SEED_DATE" \
+			--header "x-ms-version: 2018-12-31" \
+			--header "x-ms-documentdb-partitionkey: $SEED_PARTITION_KEY" \
+			--header "Content-Type: application/json" \
+			--data "$SAMPLE_DOCUMENT" \
+			--write-out '\n%{http_code}' 2>&1)
+		SEED_STATUS=${SEED_RESPONSE##*$'\n'}
+
+		if [[ $SEED_STATUS == "201" || $SEED_STATUS == "409" ]]; then
+			break
+		fi
+
+		if [[ $SEED_ATTEMPT -lt $SEED_RETRY_COUNT ]]; then
+			echo "Attempt $SEED_ATTEMPT of $SEED_RETRY_COUNT to insert sample activity [$SAMPLE_ID] failed with status [$SEED_STATUS]; retrying in $SEED_RETRY_SLEEP seconds..."
+			sleep "$SEED_RETRY_SLEEP"
+		fi
+	done
+
+	case "$SEED_STATUS" in
+	201) echo "Sample activity [$SAMPLE_ID] inserted into the [$AZURECOSMOSDB_CONTAINERNAME] container." ;;
+	409) echo "Sample activity [$SAMPLE_ID] already exists in the [$AZURECOSMOSDB_CONTAINERNAME] container." ;;
+	*)
+		echo "Failed to insert sample activity [$SAMPLE_ID] into the [$AZURECOSMOSDB_CONTAINERNAME] container: status [$SEED_STATUS]"
+		echo "${SEED_RESPONSE%$'\n'*}"
+		exit 1
+		;;
+	esac
+done
+
 if [[ $MANAGED_IDENTITY_TYPE == "UserAssigned" ]]; then
 	# Create the user-assigned managed identity the web app authenticates as
 	if az identity show --name "$MANAGED_IDENTITY_NAME" --resource-group "$RESOURCE_GROUP_NAME" --only-show-errors &>/dev/null; then

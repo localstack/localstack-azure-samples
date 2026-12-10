@@ -417,6 +417,7 @@ output webAppName string = webApp.outputs.name
 output accountName string = mongoDb.outputs.name
 output databaseName string = mongoDb.outputs.databaseName
 output collectionName string = collectionName
+output username string = username
 output documentEndpoint string = mongoDb.outputs.documentEndpoint
 output logAnalyticsName string = workspace.outputs.name
 output applicationInsightsName string = applicationInsights.outputs.name
