@@ -236,8 +236,9 @@ resource "azurerm_linux_virtual_machine" "client" {
 }
 
 # Application Gateway variant: a WAF_v2 gateway with a WAF policy in prevention mode, whose backend pool lists the web
-# VMs' private IP addresses. A v2 gateway needs a public frontend IP configuration; its private link configuration hangs
-# on that frontend, so the listener on it also serves the private endpoints of the consumer's network.
+# VMs' private IP addresses. A v2 gateway outside a network-isolated deployment needs a public frontend IP configuration;
+# its private link configuration hangs on that frontend, so the listener on it also serves the private endpoints of the
+# consumer's network.
 resource "azurerm_web_application_firewall_policy" "example" {
   count               = local.is_application_gateway ? 1 : 0
   name                = "${var.prefix}-waf-policy-${var.suffix}"
@@ -424,7 +425,8 @@ resource "azurerm_private_link_service" "example" {
 }
 
 # The private endpoint in the consumer's network: to the Application Gateway, naming its frontend IP configuration as
-# the subresource, or to the private link service. Both sides are in one subscription, so it is approved at once.
+# the subresource, or to the private link service. Whoever applies this can approve connections to the target, so it is
+# approved at once.
 resource "azurerm_private_endpoint" "example" {
   name                = "${var.prefix}-private-endpoint-${var.suffix}"
   location            = azurerm_resource_group.example.location

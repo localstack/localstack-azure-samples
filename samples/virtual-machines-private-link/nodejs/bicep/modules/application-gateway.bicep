@@ -72,8 +72,8 @@ resource publicIpAddress 'Microsoft.Network/publicIPAddresses@2024-05-01' = {
   }
 }
 
-// A v2 gateway needs a public frontend IP configuration. Its private link configuration hangs on that frontend, so the
-// listener on it also serves the private endpoints of the consumer's network.
+// A v2 gateway outside a network-isolated deployment needs a public frontend IP configuration. Its private link
+// configuration hangs on that frontend, so the listener on it also serves the private endpoints of the consumer's network.
 resource applicationGateway 'Microsoft.Network/applicationGateways@2024-05-01' = {
   name: name
   location: location
