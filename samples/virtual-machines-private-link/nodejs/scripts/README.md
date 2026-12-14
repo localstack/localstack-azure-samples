@@ -19,7 +19,7 @@ This directory contains the Azure CLI scripts of the sample. For details about t
 | `call-app.sh` | Calls the application from the client VM through Azure Bastion until both web VMs have answered through Private Link. |
 | `cleanup.sh` | Deletes the resource group and the generated SSH key pair. |
 
-Legend: **Script** is the file in this folder; **What it does** is its effect. Every script reads `PREFIX` and `SUFFIX` (default `local` and `test`), and `deploy.sh` and `validate.sh` also read `FRONTEND_TYPE` (default `ApplicationGateway`).
+Legend: **Script** is the file in this folder; **What it does** is its effect. Every script reads `PREFIX` and `SUFFIX` (default `local` and `test`), and `deploy.sh` and `validate.sh` also read `FRONTEND_TYPE` (default `ApplicationGateway`). `deploy.sh` also reads `LOCATION` (default `westeurope`) and `VM_SIZE` (default `Standard_B1s`). `call-app.sh` reads `REQUEST_COUNT` (requests per attempt, default 10), `CALL_ATTEMPTS` (default 40) and `CALL_RETRY_SLEEP` (seconds between attempts, default 15). `cleanup.sh` reads `NO_WAIT`: with `1` it starts the deletion of the resource group and returns at once.
 
 ```bash
 bash deploy.sh
