@@ -404,7 +404,7 @@ resource "azurerm_lb_rule" "example" {
 resource "azurerm_network_interface_backend_address_pool_association" "web" {
   count                   = local.is_application_gateway ? 0 : length(local.web_vm_names)
   network_interface_id    = azurerm_network_interface.web[count.index].id
-  ip_configuration_name   = "ipconfig1"
+  ip_configuration_name   = azurerm_network_interface.web[count.index].ip_configuration[0].name
   backend_address_pool_id = azurerm_lb_backend_address_pool.example[0].id
 }
 
