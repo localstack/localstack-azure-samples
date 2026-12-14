@@ -92,7 +92,7 @@ To deploy to real Azure instead, stop the interception (`lstk az stop-intercepti
 
 ## Deployment
 
-Every deployment method reads the same variables: `PREFIX` and `SUFFIX` (default `local` and `test`) build the resource names, `FRONTEND_TYPE` picks the variant (`ApplicationGateway` or `LoadBalancer`), `LOCATION` the region (default `westeurope`) and `VM_SIZE` the size of the three VMs (default `Standard_B1s`). Each method generates an SSH key pair for the VMs' admin user in the sample's `keys` folder, which git ignores, unless one already exists for the same `PREFIX` and `SUFFIX`.
+Every deployment method reads the same variables: `PREFIX` and `SUFFIX` (default `local` and `test`) build the resource names, `FRONTEND_TYPE` picks the variant (`ApplicationGateway` or `LoadBalancer`), `LOCATION` the region (default `westeurope`) and `VM_SIZE` the size of the three VMs (default `Standard_B1s`). The two variants share resource names, so give each its own `PREFIX` (and with it its own resource group): switching `FRONTEND_TYPE` over an existing deployment with the same `PREFIX` does not turn one variant into the other. Each method generates an SSH key pair for the VMs' admin user in the sample's `keys` folder, which git ignores, unless one already exists for the same `PREFIX` and `SUFFIX`.
 
 ### Azure CLI scripts
 
@@ -161,7 +161,8 @@ az network bastion ssh \
   --target-resource-id "$CLIENT_VM_ID" \
   --auth-type ssh-key \
   --username azureuser \
-  --ssh-key keys/local-test-id_ed25519
+  --ssh-key keys/local-test-id_ed25519 \
+  -- -o IdentitiesOnly=yes
 
 # On the client VM
 getent hosts app.local.internal
