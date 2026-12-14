@@ -25,7 +25,9 @@ param httpPort int
 @description('The tags of the Application Gateway, its public IP address and its WAF policy.')
 param tags object
 
-// The names the Azure CLI gives these parts in scripts/deploy.sh, so the private endpoint names the same group id
+// The names the Azure CLI gives these parts in scripts/deploy.sh, so the private endpoint names the same group id. The
+// one exception is the gateway IP configuration: the Azure CLI names it appGatewayFrontendIP too, and this template
+// gives it a name of its own, which no other resource refers to.
 var frontendIpConfigurationName = 'appGatewayFrontendIP'
 var frontendPortName = 'appGatewayFrontendPort'
 var gatewayIpConfigurationName = 'appGatewayFrontendIPConfiguration'
