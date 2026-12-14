@@ -199,8 +199,12 @@ ARM64_SAMPLE_DIRS=(
 
 # Fail loudly if an entry no longer matches a registered sample: a rename would otherwise
 # silently drop that sample's arm64 coverage while CI stays green.
+# The directories are read into a variable first: with grep -q at the end of the pipeline, grep exits at its first
+# match while sed may still be writing, and under pipefail sed's broken pipe turned a match into a failure (seen in
+# CI once the registry held 105 entries).
+_registered_sample_dirs=$(printf '%s\n' "${ALL_SAMPLES[@]}" | cut -d'|' -f1 | sed -E 's#/(terraform|bicep)$##')
 for _arm64_dir in "${ARM64_SAMPLE_DIRS[@]}"; do
-  if ! printf '%s\n' "${ALL_SAMPLES[@]}" | cut -d'|' -f1 | sed -E 's#/(terraform|bicep)$##' | grep -qxF "$_arm64_dir"; then
+  if ! grep -qxF "$_arm64_dir" <<< "$_registered_sample_dirs"; then
     echo >&2 "ARM64_SAMPLE_DIRS entry '$_arm64_dir' matches no registered sample - fix the path or remove the entry."
     exit 1
   fi
