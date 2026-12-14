@@ -70,7 +70,7 @@ The life of a request: an operator opens an SSH session to the client VM through
 ## Prerequisites
 
 - [Docker](https://docs.docker.com/get-docker/)
-- [Azure CLI](https://learn.microsoft.com/en-us/cli/azure/install-azure-cli), with the `bastion` and `ssh` extensions (`scripts/call-app.sh` installs them when they are missing)
+- [Azure CLI](https://learn.microsoft.com/en-us/cli/azure/install-azure-cli), with the `bastion` and `ssh` extensions (`scripts/deploy.sh` and `scripts/validate.sh` install `bastion`, and `scripts/call-app.sh` installs both, when they are missing)
 - An OpenSSH client with `ssh-keygen`
 - [lstk CLI](https://docs.localstack.cloud/aws/developer-tools/running-localstack/lstk/)
 - [Terraform](https://developer.hashicorp.com/terraform/downloads) (for the Terraform deployment)

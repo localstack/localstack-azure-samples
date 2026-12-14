@@ -690,6 +690,13 @@ if [[ "$EXISTING_RECORD_IPS" != "$PRIVATE_ENDPOINT_IP" ]]; then
 		--output none
 fi
 
+# az network bastion comes from the bastion extension. Installed here rather than on first use, where the Azure CLI
+# would ask for consent on a terminal and the question would go to /dev/null with the rest of the output.
+if ! az extension show --name bastion --only-show-errors --output none &>/dev/null; then
+	echo "Installing the [bastion] Azure CLI extension..."
+	az extension add --name bastion --only-show-errors
+fi
+
 # Azure Bastion in the consumer's network. The Standard SKU with tunneling enabled lets the Azure CLI open an SSH
 # session to the client VM (az network bastion ssh), which scripts/call-app.sh uses.
 echo "Checking if [$BASTION_NAME] bastion host exists in the [$RESOURCE_GROUP_NAME] resource group..."

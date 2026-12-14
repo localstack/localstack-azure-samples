@@ -145,6 +145,13 @@ expect "the [$PRIVATE_DNS_RECORD_NAME] A record of the [$PRIVATE_DNS_ZONE_NAME] 
 expect "the virtual network linked to the [$PRIVATE_DNS_ZONE_NAME] private DNS zone" \
 	"$(read_value az network private-dns link vnet list --zone-name "$PRIVATE_DNS_ZONE_NAME" --resource-group "$RESOURCE_GROUP_NAME" --query "[0].virtualNetwork.id" | sed 's#.*/##')" "$CLIENT_VNET_NAME"
 
+# az network bastion comes from the bastion extension. Installed here rather than on first use, where the Azure CLI
+# would ask for consent on a terminal and read_value would swallow the question.
+if ! az extension show --name bastion --only-show-errors --output none &>/dev/null; then
+	echo "Installing the [bastion] Azure CLI extension..."
+	az extension add --name bastion --only-show-errors
+fi
+
 # 7. Azure Bastion, Standard with tunneling enabled, so the Azure CLI can open an SSH session to the client VM
 expect "the SKU of the [$BASTION_NAME] bastion host" \
 	"$(read_value az network bastion show --name "$BASTION_NAME" --resource-group "$RESOURCE_GROUP_NAME" --query sku.name)" "Standard"
