@@ -20,7 +20,12 @@ bash deploy.sh
 FRONTEND_TYPE=LoadBalancer bash deploy.sh
 ```
 
-Terraform keeps one state file in this folder, so it holds one deployment at a time: running `deploy.sh` again with another `FRONTEND_TYPE` or `PREFIX` replaces the deployment it already holds. Remove it first with `bash ../scripts/cleanup.sh` and `rm -f terraform.tfstate*`. To keep both deployments, copy this folder next to the original (`deploy.sh` reads `../keys` and `main.tf` reads `../src`) and run the copy with another `PREFIX`, so that it creates its own resource group.
+Terraform keeps one state file in this folder, so it holds one deployment at a time: running `deploy.sh` again with another `FRONTEND_TYPE` or `PREFIX` replaces the deployment it already holds. Remove it first with `bash ../scripts/cleanup.sh` and `rm -f terraform.tfstate*`. To keep both deployments, copy only the configuration into a folder next to this one, so that the copy starts with no state (`deploy.sh` reads `../keys` and `main.tf` reads `../src`), and run it with another `PREFIX`, so that it creates its own resource group:
+
+```bash
+mkdir ../terraform-lb && cp *.tf deploy.sh ../terraform-lb/
+cd ../terraform-lb && FRONTEND_TYPE=LoadBalancer PREFIX=locallb bash deploy.sh
+```
 
 The script generates the SSH key pair of the VMs' admin user, then runs `terraform init`, `plan` and `apply` with the `prefix`, `suffix`, `location`, `frontend_type`, `vm_size` (from `VM_SIZE`), `admin_username` and `ssh_public_key` variables. When the Azure CLI is on the LocalStack cloud, it exports `ARM_METADATA_HOSTNAME` (read from the cloud's resource manager endpoint) and the emulator's subscription id, which point the `azurerm` provider at the emulator; on real Azure it uses the subscription the Azure CLI is signed in to.
 
@@ -41,4 +46,4 @@ Pass the same `PREFIX`, `SUFFIX` and `FRONTEND_TYPE` as the deployment. See [Tes
 bash ../scripts/cleanup.sh
 ```
 
-`terraform destroy` works too, with the same variables as the deployment; `cleanup.sh` also removes the SSH key pair.
+`terraform destroy` works too, with the same variables as the deployment and, on the emulator, the `ARM_METADATA_HOSTNAME` and `ARM_SUBSCRIPTION_ID` that `deploy.sh` exports (see `providers.tf`); `cleanup.sh` also removes the SSH key pair.
