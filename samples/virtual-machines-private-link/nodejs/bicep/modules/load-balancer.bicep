@@ -120,5 +120,8 @@ resource privateLinkService 'Microsoft.Network/privateLinkServices@2024-05-01' =
   }
 }
 
+@description('The resource id of the backend pool, which the network interfaces of the web VMs join.')
+output backendPoolId string = loadBalancer.properties.backendAddressPools[0].id
+
 @description('The resource id of the private link service, which a private endpoint targets.')
 output privateLinkServiceId string = privateLinkService.id

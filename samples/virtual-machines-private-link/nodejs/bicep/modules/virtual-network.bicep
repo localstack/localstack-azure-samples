@@ -59,3 +59,6 @@ output id string = virtualNetwork.id
 
 @description('The name of the virtual network.')
 output name string = virtualNetwork.name
+
+@description('The resource ids of the subnets, by subnet name.')
+output subnetIds object = toObject(virtualNetwork.properties.subnets, subnet => subnet.name, subnet => subnet.id)

@@ -119,9 +119,9 @@ module clientVirtualNetwork 'modules/virtual-network.bicep' = {
   }
 }
 
-var backendSubnetId = '${serverVirtualNetwork.outputs.id}/subnets/${backendSubnetName}'
-var privateLinkSubnetId = '${serverVirtualNetwork.outputs.id}/subnets/${privateLinkSubnetName}'
-var clientSubnetId = '${clientVirtualNetwork.outputs.id}/subnets/${clientSubnetName}'
+var backendSubnetId = serverVirtualNetwork.outputs.subnetIds[backendSubnetName]
+var privateLinkSubnetId = serverVirtualNetwork.outputs.subnetIds[privateLinkSubnetName]
+var clientSubnetId = clientVirtualNetwork.outputs.subnetIds[clientSubnetName]
 
 // In the load balancer variant the web VMs' network interfaces join its backend pool, so the load balancer comes first
 module loadBalancer 'modules/load-balancer.bicep' = if (!isApplicationGateway) {
@@ -150,13 +150,10 @@ module webVirtualMachines 'modules/virtual-machine.bicep' = [
       loadBalancerBackendPoolIds: isApplicationGateway
         ? []
         : [
-            resourceId('Microsoft.Network/loadBalancers/backendAddressPools', loadBalancerName, loadBalancerBackendPoolName)
+            loadBalancer!.outputs.backendPoolId
           ]
       tags: tags
     }
-    dependsOn: [
-      loadBalancer
-    ]
   }
 ]
 
@@ -179,7 +176,7 @@ module applicationGateway 'modules/application-gateway.bicep' = if (isApplicatio
     publicIpAddressName: '${prefix}-app-gateway-pip-${suffix}'
     wafPolicyName: '${prefix}-waf-policy-${suffix}'
     location: location
-    gatewaySubnetId: '${serverVirtualNetwork.outputs.id}/subnets/${appGatewaySubnetName}'
+    gatewaySubnetId: serverVirtualNetwork.outputs.subnetIds[appGatewaySubnetName]
     privateLinkSubnetId: privateLinkSubnetId
     backendIpAddresses: [for index in range(0, length(webVmNames)): webVirtualMachines[index].outputs.privateIpAddress]
     httpPort: httpPort
@@ -216,7 +213,7 @@ module bastionHost 'modules/bastion-host.bicep' = {
     name: '${prefix}-bastion-${suffix}'
     publicIpAddressName: '${prefix}-bastion-pip-${suffix}'
     location: location
-    subnetId: '${clientVirtualNetwork.outputs.id}/subnets/${bastionSubnetName}'
+    subnetId: clientVirtualNetwork.outputs.subnetIds[bastionSubnetName]
     tags: tags
   }
 }
