@@ -87,10 +87,11 @@ for ((ATTEMPT = 1; ATTEMPT <= CALL_ATTEMPTS; ATTEMPT++)); do
 		-- -o IdentitiesOnly=yes -o BatchMode=yes -o ConnectTimeout=20 -o StrictHostKeyChecking=no \
 		-o UserKnownHostsFile=/dev/null -o LogLevel=ERROR "$REMOTE_COMMAND" 2>&1 | tr -d '\r' || true)
 
-	RESOLVED_IP=$(echo "$OUTPUT" | sed -n 's/^resolved://p' | head -n 1)
+	# No pipe into head or grep -q: under pipefail, a reader that stops early can fail the pipeline with SIGPIPE
+	RESOLVED_IP=$(sed -n '/^resolved:/{s/^resolved://p;q;}' <<<"$OUTPUT")
 	ANSWERED=0
 	for WEB_VM_NAME in "${WEB_VM_NAMES[@]}"; do
-		if echo "$OUTPUT" | grep -q "^response:.*\"hostname\":\"$WEB_VM_NAME\""; then
+		if grep -q "^response:.*\"hostname\":\"$WEB_VM_NAME\"" <<<"$OUTPUT"; then
 			ANSWERED=$((ANSWERED + 1))
 		fi
 	done
