@@ -25,6 +25,11 @@ PRIVATE_DNS_ZONE_NAME="${PREFIX}.internal"
 PRIVATE_DNS_RECORD_NAME='app'
 BASTION_NAME="${PREFIX}-bastion-${SUFFIX}"
 
+if [[ "$FRONTEND_TYPE" != "ApplicationGateway" && "$FRONTEND_TYPE" != "LoadBalancer" ]]; then
+	echo "FRONTEND_TYPE must be ApplicationGateway or LoadBalancer, not [$FRONTEND_TYPE]"
+	exit 1
+fi
+
 FAILED=0
 
 # Compares a value read from Azure with the expected one, and records a mismatch
