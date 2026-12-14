@@ -1,0 +1,154 @@
+#!/bin/bash
+set -euo pipefail
+
+# Checks the deployed resources, whichever way they were deployed (Azure CLI, Bicep or Terraform), and exits non-zero
+# on any mismatch. FRONTEND_TYPE must name the variant that was deployed. scripts/call-app.sh then proves the traffic
+# path from the client VM.
+PREFIX="${PREFIX:-local}"
+SUFFIX="${SUFFIX:-test}"
+FRONTEND_TYPE="${FRONTEND_TYPE:-ApplicationGateway}"
+RESOURCE_GROUP_NAME="${PREFIX}-rg"
+SERVER_VNET_NAME="${PREFIX}-server-vnet-${SUFFIX}"
+BACKEND_SUBNET_NAME='BackendSubnet'
+PRIVATE_LINK_SUBNET_NAME='PrivateLinkSubnet'
+CLIENT_VNET_NAME="${PREFIX}-client-vnet-${SUFFIX}"
+NAT_GATEWAY_NAME="${PREFIX}-nat-gateway-${SUFFIX}"
+BACKEND_NSG_NAME="${PREFIX}-backend-nsg-${SUFFIX}"
+WEB_VM_NAMES=("${PREFIX}-web-vm-1-${SUFFIX}" "${PREFIX}-web-vm-2-${SUFFIX}")
+CLIENT_VM_NAME="${PREFIX}-client-vm-${SUFFIX}"
+WAF_POLICY_NAME="${PREFIX}-waf-policy-${SUFFIX}"
+APP_GATEWAY_NAME="${PREFIX}-app-gateway-${SUFFIX}"
+LOAD_BALANCER_NAME="${PREFIX}-ilb-${SUFFIX}"
+PRIVATE_LINK_SERVICE_NAME="${PREFIX}-pls-${SUFFIX}"
+PRIVATE_ENDPOINT_NAME="${PREFIX}-private-endpoint-${SUFFIX}"
+PRIVATE_DNS_ZONE_NAME="${PREFIX}.internal"
+PRIVATE_DNS_RECORD_NAME='app'
+BASTION_NAME="${PREFIX}-bastion-${SUFFIX}"
+
+FAILED=0
+
+# Compares a value read from Azure with the expected one, and records a mismatch
+expect() {
+	local description="$1" actual="$2" expected="$3"
+	actual=$(echo "$actual" | tr -d '\r')
+	if [[ "$actual" == "$expected" ]]; then
+		echo "OK: $description is [$actual]"
+	else
+		echo "FAILED: $description is [$actual], expected [$expected]"
+		FAILED=1
+	fi
+}
+
+# Resource ids are case-insensitive, and Azure does not always return them in the case they were written in
+lower() {
+	echo "$1" | tr '[:upper:]' '[:lower:]'
+}
+
+# Reads one value with an az command, or an empty string when the resource is missing
+read_value() {
+	"$@" --output tsv --only-show-errors 2>/dev/null || true
+}
+
+if ! az group show --name "$RESOURCE_GROUP_NAME" --only-show-errors --output none &>/dev/null; then
+	echo "The [$RESOURCE_GROUP_NAME] resource group does not exist; deploy the sample first. Exiting."
+	exit 1
+fi
+
+echo "Validating the [$FRONTEND_TYPE] variant in the [$RESOURCE_GROUP_NAME] resource group..."
+
+# 1. The backend subnet sends its outbound traffic through the NAT gateway, which has a Standard static public IP
+# address, and is protected by the network security group
+NAT_GATEWAY_ID=$(read_value az network nat gateway show --name "$NAT_GATEWAY_NAME" --resource-group "$RESOURCE_GROUP_NAME" --query id)
+SUBNET_NAT_GATEWAY_ID=$(read_value az network vnet subnet show --name "$BACKEND_SUBNET_NAME" --vnet-name "$SERVER_VNET_NAME" --resource-group "$RESOURCE_GROUP_NAME" --query natGateway.id)
+expect "the NAT gateway of the [$BACKEND_SUBNET_NAME] subnet" "$(lower "$SUBNET_NAT_GATEWAY_ID")" "$(lower "$NAT_GATEWAY_ID")"
+[[ -n "$NAT_GATEWAY_ID" ]] || { echo "FAILED: the [$NAT_GATEWAY_NAME] NAT gateway does not exist"; FAILED=1; }
+NAT_PUBLIC_IP_ID=$(read_value az network nat gateway show --name "$NAT_GATEWAY_NAME" --resource-group "$RESOURCE_GROUP_NAME" --query "publicIpAddresses[0].id")
+if [[ -n "$NAT_PUBLIC_IP_ID" ]]; then
+	expect "the SKU of the NAT gateway's public IP address" "$(read_value az network public-ip show --ids "$NAT_PUBLIC_IP_ID" --query sku.name)" "Standard"
+	expect "the allocation method of the NAT gateway's public IP address" "$(read_value az network public-ip show --ids "$NAT_PUBLIC_IP_ID" --query publicIPAllocationMethod)" "Static"
+else
+	echo "FAILED: the [$NAT_GATEWAY_NAME] NAT gateway has no public IP address"
+	FAILED=1
+fi
+NSG_ID=$(read_value az network nsg show --name "$BACKEND_NSG_NAME" --resource-group "$RESOURCE_GROUP_NAME" --query id)
+SUBNET_NSG_ID=$(read_value az network vnet subnet show --name "$BACKEND_SUBNET_NAME" --vnet-name "$SERVER_VNET_NAME" --resource-group "$RESOURCE_GROUP_NAME" --query networkSecurityGroup.id)
+expect "the network security group of the [$BACKEND_SUBNET_NAME] subnet" "$(lower "$SUBNET_NSG_ID")" "$(lower "$NSG_ID")"
+expect "the private link service network policies of the [$PRIVATE_LINK_SUBNET_NAME] subnet" \
+	"$(read_value az network vnet subnet show --name "$PRIVATE_LINK_SUBNET_NAME" --vnet-name "$SERVER_VNET_NAME" --resource-group "$RESOURCE_GROUP_NAME" --query privateLinkServiceNetworkPolicies)" "Disabled"
+
+# 2. The two networks are not peered: the private endpoint is the only way from one to the other
+expect "the number of peerings of the [$CLIENT_VNET_NAME] virtual network" \
+	"$(read_value az network vnet peering list --vnet-name "$CLIENT_VNET_NAME" --resource-group "$RESOURCE_GROUP_NAME" --query "length(@)")" "0"
+
+# 3. The three VMs run, and none has a public IP address
+for VM_NAME in "${WEB_VM_NAMES[@]}" "$CLIENT_VM_NAME"; do
+	expect "the power state of the [$VM_NAME] virtual machine" \
+		"$(read_value az vm get-instance-view --name "$VM_NAME" --resource-group "$RESOURCE_GROUP_NAME" --query "instanceView.statuses[?starts_with(code, 'PowerState/')].code | [0]")" "PowerState/running"
+	expect "the public IP addresses of the [$VM_NAME] virtual machine" \
+		"$(read_value az vm show --show-details --name "$VM_NAME" --resource-group "$RESOURCE_GROUP_NAME" --query publicIps)" ""
+done
+
+# 4. The frontend of the variant, with its private link resource
+if [[ "$FRONTEND_TYPE" == "ApplicationGateway" ]]; then
+	expect "the SKU of the [$APP_GATEWAY_NAME] application gateway" \
+		"$(read_value az network application-gateway show --name "$APP_GATEWAY_NAME" --resource-group "$RESOURCE_GROUP_NAME" --query sku.tier)" "WAF_v2"
+	expect "the provisioning state of the [$APP_GATEWAY_NAME] application gateway" \
+		"$(read_value az network application-gateway show --name "$APP_GATEWAY_NAME" --resource-group "$RESOURCE_GROUP_NAME" --query provisioningState)" "Succeeded"
+	expect "the operational state of the [$APP_GATEWAY_NAME] application gateway" \
+		"$(read_value az network application-gateway show --name "$APP_GATEWAY_NAME" --resource-group "$RESOURCE_GROUP_NAME" --query operationalState)" "Running"
+	WAF_POLICY_ID=$(read_value az network application-gateway waf-policy show --name "$WAF_POLICY_NAME" --resource-group "$RESOURCE_GROUP_NAME" --query id)
+	GATEWAY_WAF_POLICY_ID=$(read_value az network application-gateway show --name "$APP_GATEWAY_NAME" --resource-group "$RESOURCE_GROUP_NAME" --query firewallPolicy.id)
+	expect "the WAF policy of the [$APP_GATEWAY_NAME] application gateway" "$(lower "$GATEWAY_WAF_POLICY_ID")" "$(lower "$WAF_POLICY_ID")"
+	expect "the mode of the [$WAF_POLICY_NAME] WAF policy" \
+		"$(read_value az network application-gateway waf-policy show --name "$WAF_POLICY_NAME" --resource-group "$RESOURCE_GROUP_NAME" --query policySettings.mode)" "Prevention"
+	expect "the number of private link configurations of the [$APP_GATEWAY_NAME] application gateway" \
+		"$(read_value az network application-gateway show --name "$APP_GATEWAY_NAME" --resource-group "$RESOURCE_GROUP_NAME" --query "length(privateLinkConfigurations)")" "1"
+	expect "the number of backend addresses of the [$APP_GATEWAY_NAME] application gateway" \
+		"$(read_value az network application-gateway show --name "$APP_GATEWAY_NAME" --resource-group "$RESOURCE_GROUP_NAME" --query "length(backendAddressPools[0].backendAddresses)")" "${#WEB_VM_NAMES[@]}"
+	PRIVATE_LINK_RESOURCE_ID=$(read_value az network application-gateway show --name "$APP_GATEWAY_NAME" --resource-group "$RESOURCE_GROUP_NAME" --query id)
+else
+	expect "the SKU of the [$LOAD_BALANCER_NAME] load balancer" \
+		"$(read_value az network lb show --name "$LOAD_BALANCER_NAME" --resource-group "$RESOURCE_GROUP_NAME" --query sku.name)" "Standard"
+	expect "the subnet of the [$LOAD_BALANCER_NAME] load balancer's frontend" \
+		"$(read_value az network lb show --name "$LOAD_BALANCER_NAME" --resource-group "$RESOURCE_GROUP_NAME" --query "frontendIPConfigurations[0].subnet.id" | sed 's#.*/##')" "$BACKEND_SUBNET_NAME"
+	expect "the number of network interfaces in the [$LOAD_BALANCER_NAME] load balancer's backend pool" \
+		"$(read_value az network lb show --name "$LOAD_BALANCER_NAME" --resource-group "$RESOURCE_GROUP_NAME" --query "length(backendAddressPools[0].backendIPConfigurations)")" "${#WEB_VM_NAMES[@]}"
+	expect "the protocol of the [$LOAD_BALANCER_NAME] load balancer's health probe" \
+		"$(read_value az network lb show --name "$LOAD_BALANCER_NAME" --resource-group "$RESOURCE_GROUP_NAME" --query "probes[0].protocol")" "Http"
+	expect "the provisioning state of the [$PRIVATE_LINK_SERVICE_NAME] private link service" \
+		"$(read_value az network private-link-service show --name "$PRIVATE_LINK_SERVICE_NAME" --resource-group "$RESOURCE_GROUP_NAME" --query provisioningState)" "Succeeded"
+	PRIVATE_LINK_RESOURCE_ID=$(read_value az network private-link-service show --name "$PRIVATE_LINK_SERVICE_NAME" --resource-group "$RESOURCE_GROUP_NAME" --query id)
+fi
+
+# 5. The private endpoint targets that resource and its connection is approved
+CONNECTED_RESOURCE_ID=$(read_value az network private-endpoint show --name "$PRIVATE_ENDPOINT_NAME" --resource-group "$RESOURCE_GROUP_NAME" --query "privateLinkServiceConnections[0].privateLinkServiceId")
+expect "the resource the [$PRIVATE_ENDPOINT_NAME] private endpoint connects to" "$(lower "$CONNECTED_RESOURCE_ID")" "$(lower "$PRIVATE_LINK_RESOURCE_ID")"
+expect "the state of the [$PRIVATE_ENDPOINT_NAME] private endpoint's connection" \
+	"$(read_value az network private-endpoint show --name "$PRIVATE_ENDPOINT_NAME" --resource-group "$RESOURCE_GROUP_NAME" --query "privateLinkServiceConnections[0].privateLinkServiceConnectionState.status")" "Approved"
+expect "the virtual network of the [$PRIVATE_ENDPOINT_NAME] private endpoint" \
+	"$(read_value az network private-endpoint show --name "$PRIVATE_ENDPOINT_NAME" --resource-group "$RESOURCE_GROUP_NAME" --query subnet.id | sed -E 's#.*/virtualNetworks/([^/]+)/.*#\1#')" "$CLIENT_VNET_NAME"
+
+# 6. The private DNS zone is linked to the consumer's network, and its record names the private endpoint's address
+PRIVATE_ENDPOINT_NIC_ID=$(read_value az network private-endpoint show --name "$PRIVATE_ENDPOINT_NAME" --resource-group "$RESOURCE_GROUP_NAME" --query "networkInterfaces[0].id")
+PRIVATE_ENDPOINT_IP=""
+if [[ -n "$PRIVATE_ENDPOINT_NIC_ID" ]]; then
+	PRIVATE_ENDPOINT_IP=$(read_value az network nic show --ids "$PRIVATE_ENDPOINT_NIC_ID" --query "ipConfigurations[0].privateIPAddress")
+fi
+expect "the [$PRIVATE_DNS_RECORD_NAME] A record of the [$PRIVATE_DNS_ZONE_NAME] private DNS zone" \
+	"$(read_value az network private-dns record-set a show --name "$PRIVATE_DNS_RECORD_NAME" --zone-name "$PRIVATE_DNS_ZONE_NAME" --resource-group "$RESOURCE_GROUP_NAME" --query "join(',', aRecords[].ipv4Address)")" "${PRIVATE_ENDPOINT_IP:-no address}"
+expect "the virtual network linked to the [$PRIVATE_DNS_ZONE_NAME] private DNS zone" \
+	"$(read_value az network private-dns link vnet list --zone-name "$PRIVATE_DNS_ZONE_NAME" --resource-group "$RESOURCE_GROUP_NAME" --query "[0].virtualNetwork.id" | sed 's#.*/##')" "$CLIENT_VNET_NAME"
+
+# 7. Azure Bastion, Standard with tunneling enabled, so the Azure CLI can open an SSH session to the client VM
+expect "the SKU of the [$BASTION_NAME] bastion host" \
+	"$(read_value az network bastion show --name "$BASTION_NAME" --resource-group "$RESOURCE_GROUP_NAME" --query sku.name)" "Standard"
+expect "the tunneling setting of the [$BASTION_NAME] bastion host" \
+	"$(read_value az network bastion show --name "$BASTION_NAME" --resource-group "$RESOURCE_GROUP_NAME" --query enableTunneling)" "true"
+expect "the provisioning state of the [$BASTION_NAME] bastion host" \
+	"$(read_value az network bastion show --name "$BASTION_NAME" --resource-group "$RESOURCE_GROUP_NAME" --query provisioningState)" "Succeeded"
+
+if [[ $FAILED -ne 0 ]]; then
+	echo "Validation failed"
+	exit 1
+fi
+echo "Validation succeeded"

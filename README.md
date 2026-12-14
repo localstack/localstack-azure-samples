@@ -50,6 +50,7 @@ Each sample is a self-contained project with its own README, Azure CLI scripts a
 | URL Shortener ([Python](./samples/url-shortener/python/README.md)) | *Linklet*, a Flask URL shortener on an Azure Web App with an event-driven Azure Functions worker, composing Web App, Functions, Storage, Key Vault, Service Bus and PostgreSQL into a single causal chain. |
 | Event Hubs Fraud Detection Pipeline ([Python](./samples/eventhubs/python/README.md)) | A streaming platform in miniature: payments ingested into Event Hubs over AMQP, Kafka and HTTPS, validated against Schema Registry, archived with Capture, scored by an Event Hubs-triggered Function App and shown on a Web App dashboard, with secrets in Key Vault. |
 | Event Hubs Cold-Path Automation ([Python](./samples/eventhubs-eventgrid/python/README.md)) | A cold-chain monitoring pipeline in which Event Hubs Capture raises `Microsoft.EventHub.CaptureFileCreated` events to an Event Grid system topic; a subscription delivers them into a second event hub and an Event Hubs-triggered Function App decodes each Avro archive into per-device summaries. |
+| Virtual Machines with Private Link ([Node.js](./samples/virtual-machines-private-link/nodejs/README.md)) | Two Linux VMs running nginx and a Node.js app, installed by cloud-init, behind a WAF_v2 Application Gateway with a private link configuration or a Standard internal load balancer with a Private Link service; a client VM in an unpeered virtual network calls them through a private endpoint and a private DNS record, reached through Azure Bastion, while a NAT gateway carries the VMs' outbound traffic. |
 
 ## Sample Structure
 
@@ -94,6 +95,7 @@ container images Microsoft publishes for `amd64` alone, so there is no `arm64` i
 | `eventhubs` | ✅ | emulated | deploys a dashboard web app (Oryx, as above) |
 | `url-shortener` | ✅ | emulated | deploys a web app (Oryx, as above) and a Python Function App |
 | `web-app-sql-database` | ✅ | emulated | `mcr.microsoft.com/mssql/server`, and the Oryx images of its web app |
+| `virtual-machines-private-link` | ✅ | not in the arm64 CI | the emulator's VM image, built from the multi-arch `ubuntu:24.04`; not yet run on arm64 |
 
 **"emulated" means `amd64` emulation, and how well the samples run depends on the emulator.** The emulator never pins `--platform`, so on an `arm64` host Docker pulls the `amd64` image and runs it under whatever emulation the runtime provides. Where none is registered, such as GitHub's `ubuntu-*-arm` runners, the image cannot start at all, which is why CI schedules only the natively-supported samples on `arm64`.
 
