@@ -73,6 +73,7 @@ fi
 NSG_ID=$(read_value az network nsg show --name "$BACKEND_NSG_NAME" --resource-group "$RESOURCE_GROUP_NAME" --query id)
 SUBNET_NSG_ID=$(read_value az network vnet subnet show --name "$BACKEND_SUBNET_NAME" --vnet-name "$SERVER_VNET_NAME" --resource-group "$RESOURCE_GROUP_NAME" --query networkSecurityGroup.id)
 expect "the network security group of the [$BACKEND_SUBNET_NAME] subnet" "$(lower "$SUBNET_NSG_ID")" "$(lower "$NSG_ID")"
+[[ -n "$NSG_ID" ]] || { echo "FAILED: the [$BACKEND_NSG_NAME] network security group does not exist"; FAILED=1; }
 expect "the private link service network policies of the [$PRIVATE_LINK_SUBNET_NAME] subnet" \
 	"$(read_value az network vnet subnet show --name "$PRIVATE_LINK_SUBNET_NAME" --vnet-name "$SERVER_VNET_NAME" --resource-group "$RESOURCE_GROUP_NAME" --query privateLinkServiceNetworkPolicies)" "Disabled"
 
