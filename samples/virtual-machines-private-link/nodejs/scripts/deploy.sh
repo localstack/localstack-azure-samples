@@ -247,6 +247,14 @@ if ! resource_exists az network vnet show --name "$CLIENT_VNET_NAME" --resource-
 		--tags "${TAGS[@]}" \
 		--only-show-errors \
 		--output none
+	echo "[$CLIENT_VNET_NAME] virtual network successfully created"
+else
+	echo "[$CLIENT_VNET_NAME] virtual network already exists"
+fi
+
+# Checked on its own, so a rerun creates it after a run that stopped right after the virtual network
+if ! resource_exists az network vnet subnet show --name "$BASTION_SUBNET_NAME" --vnet-name "$CLIENT_VNET_NAME" --resource-group "$RESOURCE_GROUP_NAME"; then
+	echo "Creating [$BASTION_SUBNET_NAME] subnet..."
 	az network vnet subnet create \
 		--name "$BASTION_SUBNET_NAME" \
 		--vnet-name "$CLIENT_VNET_NAME" \
@@ -254,9 +262,7 @@ if ! resource_exists az network vnet show --name "$CLIENT_VNET_NAME" --resource-
 		--address-prefixes "$BASTION_SUBNET_PREFIX" \
 		--only-show-errors \
 		--output none
-	echo "[$CLIENT_VNET_NAME] virtual network successfully created"
-else
-	echo "[$CLIENT_VNET_NAME] virtual network already exists"
+	echo "[$BASTION_SUBNET_NAME] subnet successfully created"
 fi
 
 # The two web VMs, without a public IP address or a network security group of their own (the subnet's applies). Their
@@ -327,17 +333,18 @@ if [[ "$FRONTEND_TYPE" == "ApplicationGateway" ]]; then
 			--tags "${TAGS[@]}" \
 			--only-show-errors \
 			--output none
-		az network application-gateway waf-policy policy-setting update \
-			--policy-name "$WAF_POLICY_NAME" \
-			--resource-group "$RESOURCE_GROUP_NAME" \
-			--mode Prevention \
-			--state Enabled \
-			--only-show-errors \
-			--output none
 		echo "[$WAF_POLICY_NAME] WAF policy successfully created"
 	else
 		echo "[$WAF_POLICY_NAME] WAF policy already exists"
 	fi
+	# On every run, so a rerun reaches prevention mode even after a run that stopped right after the create
+	az network application-gateway waf-policy policy-setting update \
+		--policy-name "$WAF_POLICY_NAME" \
+		--resource-group "$RESOURCE_GROUP_NAME" \
+		--mode Prevention \
+		--state Enabled \
+		--only-show-errors \
+		--output none
 
 	# The gateway's backend pool lists the private IP addresses of the two web VMs, read from their network interfaces
 	WEB_VM_IPS=()
@@ -373,8 +380,9 @@ if [[ "$FRONTEND_TYPE" == "ApplicationGateway" ]]; then
 			--only-show-errors \
 			--output none
 
-		# A v2 gateway needs a public frontend IP configuration; its listener serves the private link configuration
-		# too, so the application is reached from the consumer's network without crossing the Internet
+		# A v2 gateway outside a network-isolated deployment needs a public frontend IP configuration; its listener
+		# serves the private link configuration too, so the application is reached from the consumer's network without
+		# crossing the Internet
 		echo "Creating [$APP_GATEWAY_NAME] application gateway (this takes several minutes on Azure)..."
 		az network application-gateway create \
 			--name "$APP_GATEWAY_NAME" \
@@ -486,6 +494,15 @@ else
 			--tags "${TAGS[@]}" \
 			--only-show-errors \
 			--output none
+		echo "[$LOAD_BALANCER_NAME] internal load balancer successfully created"
+	else
+		echo "[$LOAD_BALANCER_NAME] internal load balancer already exists"
+	fi
+
+	# The probe and the rule are checked on their own, so a rerun adds them after a run that stopped right after the
+	# load balancer
+	if ! resource_exists az network lb probe show --lb-name "$LOAD_BALANCER_NAME" --name "$LOAD_BALANCER_PROBE_NAME" --resource-group "$RESOURCE_GROUP_NAME"; then
+		echo "Creating [$LOAD_BALANCER_PROBE_NAME] health probe..."
 		az network lb probe create \
 			--lb-name "$LOAD_BALANCER_NAME" \
 			--resource-group "$RESOURCE_GROUP_NAME" \
@@ -496,6 +513,10 @@ else
 			--interval 5 \
 			--only-show-errors \
 			--output none
+		echo "[$LOAD_BALANCER_PROBE_NAME] health probe successfully created"
+	fi
+	if ! resource_exists az network lb rule show --lb-name "$LOAD_BALANCER_NAME" --name "$LOAD_BALANCER_RULE_NAME" --resource-group "$RESOURCE_GROUP_NAME"; then
+		echo "Creating [$LOAD_BALANCER_RULE_NAME] load balancing rule..."
 		az network lb rule create \
 			--lb-name "$LOAD_BALANCER_NAME" \
 			--resource-group "$RESOURCE_GROUP_NAME" \
@@ -508,9 +529,7 @@ else
 			--probe-name "$LOAD_BALANCER_PROBE_NAME" \
 			--only-show-errors \
 			--output none
-		echo "[$LOAD_BALANCER_NAME] internal load balancer successfully created"
-	else
-		echo "[$LOAD_BALANCER_NAME] internal load balancer already exists"
+		echo "[$LOAD_BALANCER_RULE_NAME] load balancing rule successfully created"
 	fi
 
 	for WEB_VM_NAME in "${WEB_VM_NAMES[@]}"; do
@@ -566,8 +585,9 @@ else
 	PRIVATE_ENDPOINT_GROUP_ID_ARGS=()
 fi
 
-# The private endpoint in the consumer's network. The resource group holds both sides, so the connection is approved
-# at once; a consumer in another subscription or tenant would wait for the provider's approval.
+# The private endpoint in the consumer's network. Whoever runs this script can approve connections to the gateway or
+# the private link service, so the connection is approved at once; a consumer without that permission would wait for
+# the provider's approval, unless its subscription is on the private link service's auto-approval list.
 echo "Checking if [$PRIVATE_ENDPOINT_NAME] private endpoint exists in the [$RESOURCE_GROUP_NAME] resource group..."
 if ! resource_exists az network private-endpoint show --name "$PRIVATE_ENDPOINT_NAME" --resource-group "$RESOURCE_GROUP_NAME"; then
 	echo "Creating [$PRIVATE_ENDPOINT_NAME] private endpoint..."
