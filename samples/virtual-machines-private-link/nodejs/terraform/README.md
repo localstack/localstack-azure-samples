@@ -18,7 +18,7 @@ bash deploy.sh
 FRONTEND_TYPE=LoadBalancer PREFIX=locallb bash deploy.sh
 ```
 
-The script generates the SSH key pair of the VMs' admin user, then runs `terraform init`, `plan` and `apply` with the `prefix`, `suffix`, `location`, `frontend_type` and `ssh_public_key` variables. When the Azure CLI is on the LocalStack cloud, it exports `ARM_METADATA_HOSTNAME` (read from the cloud's resource manager endpoint) and the emulator's subscription id, which point the `azurerm` provider at the emulator; on real Azure it uses the subscription the Azure CLI is signed in to.
+The script generates the SSH key pair of the VMs' admin user, then runs `terraform init`, `plan` and `apply` with the `prefix`, `suffix`, `location`, `frontend_type`, `vm_size` (from `VM_SIZE`), `admin_username` and `ssh_public_key` variables. When the Azure CLI is on the LocalStack cloud, it exports `ARM_METADATA_HOSTNAME` (read from the cloud's resource manager endpoint) and the emulator's subscription id, which point the `azurerm` provider at the emulator; on real Azure it uses the subscription the Azure CLI is signed in to.
 
 `main.tf` declares the resources of both variants; `count` on the Application Gateway, WAF policy and gateway subnet, or on the load balancer, its probe, rule, pool associations and Private Link service, keeps those of the other variant out. The private DNS record takes the private endpoint's address from `private_service_connection[0].private_ip_address`.
 

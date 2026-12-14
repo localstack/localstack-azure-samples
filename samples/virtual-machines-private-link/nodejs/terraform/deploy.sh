@@ -8,6 +8,7 @@ set -euo pipefail
 PREFIX="${PREFIX:-local}"
 SUFFIX="${SUFFIX:-test}"
 FRONTEND_TYPE="${FRONTEND_TYPE:-ApplicationGateway}"
+VM_SIZE="${VM_SIZE:-Standard_B1s}"
 LOCATION="${LOCATION:-westeurope}"
 ADMIN_USERNAME='azureuser'
 CURRENT_DIR="$(cd "$(dirname "$0")" && pwd)"
@@ -62,6 +63,7 @@ terraform plan -out=tfplan \
 	-var "suffix=$SUFFIX" \
 	-var "location=$LOCATION" \
 	-var "frontend_type=$FRONTEND_TYPE" \
+	-var "vm_size=$VM_SIZE" \
 	-var "admin_username=$ADMIN_USERNAME" \
 	-var "ssh_public_key=$SSH_PUBLIC_KEY"
 
