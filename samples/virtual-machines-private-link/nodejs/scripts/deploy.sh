@@ -127,6 +127,14 @@ if ! resource_exists az network nsg show --name "$BACKEND_NSG_NAME" --resource-g
 		--tags "${TAGS[@]}" \
 		--only-show-errors \
 		--output none
+	echo "[$BACKEND_NSG_NAME] network security group successfully created"
+else
+	echo "[$BACKEND_NSG_NAME] network security group already exists"
+fi
+
+# Checked on its own, so a rerun adds it after a run that stopped right after the network security group
+if ! resource_exists az network nsg rule show --nsg-name "$BACKEND_NSG_NAME" --name 'AllowHttpFromVirtualNetwork' --resource-group "$RESOURCE_GROUP_NAME"; then
+	echo "Creating [AllowHttpFromVirtualNetwork] security rule..."
 	az network nsg rule create \
 		--nsg-name "$BACKEND_NSG_NAME" \
 		--resource-group "$RESOURCE_GROUP_NAME" \
@@ -141,9 +149,7 @@ if ! resource_exists az network nsg show --name "$BACKEND_NSG_NAME" --resource-g
 		--destination-port-ranges "$HTTP_PORT" \
 		--only-show-errors \
 		--output none
-	echo "[$BACKEND_NSG_NAME] network security group successfully created"
-else
-	echo "[$BACKEND_NSG_NAME] network security group already exists"
+	echo "[AllowHttpFromVirtualNetwork] security rule successfully created"
 fi
 
 # The NAT gateway of the backend subnet, with a Standard static public IP address: the web VMs have no public IP
