@@ -14,9 +14,13 @@ This directory contains the Terraform configuration of the sample. For details a
 ## Deployment
 
 ```bash
+# Application Gateway variant
 bash deploy.sh
-FRONTEND_TYPE=LoadBalancer PREFIX=locallb bash deploy.sh
+# or the load balancer variant
+FRONTEND_TYPE=LoadBalancer bash deploy.sh
 ```
+
+Terraform keeps one state file in this folder, so it holds one deployment at a time: running `deploy.sh` again with another `FRONTEND_TYPE` or `PREFIX` replaces the deployment it already holds. Remove it first with `bash ../scripts/cleanup.sh` and `rm -f terraform.tfstate*`, or deploy the second one from a copy of the folder.
 
 The script generates the SSH key pair of the VMs' admin user, then runs `terraform init`, `plan` and `apply` with the `prefix`, `suffix`, `location`, `frontend_type`, `vm_size` (from `VM_SIZE`), `admin_username` and `ssh_public_key` variables. When the Azure CLI is on the LocalStack cloud, it exports `ARM_METADATA_HOSTNAME` (read from the cloud's resource manager endpoint) and the emulator's subscription id, which point the `azurerm` provider at the emulator; on real Azure it uses the subscription the Azure CLI is signed in to.
 
