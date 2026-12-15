@@ -41,10 +41,11 @@ fi
 
 # On Windows, az network bastion ssh runs the Windows OpenSSH client, which ignores a private key that other users can
 # read ("UNPROTECTED PRIVATE KEY FILE"). A key written by Git Bash or MSYS2 inherits the folder's permissions, which
-# usually include BUILTIN\Users, so the key keeps only the current user's access. MSYS2_ARG_CONV_EXCL stops these
-# shells from rewriting icacls' /options as paths when MSYS_NO_PATHCONV is not set. icacls exists only on Windows.
+# usually include BUILTIN\Users, so the script removes the inherited permissions and grants the key to the current
+# user alone, named with its domain (the machine, or AzureAD on an Entra-joined machine). MSYS2_ARG_CONV_EXCL stops
+# these shells from rewriting icacls' /options as paths when MSYS_NO_PATHCONV is not set. icacls exists only on Windows.
 if command -v icacls >/dev/null 2>&1; then
-	if ! MSYS2_ARG_CONV_EXCL='*' icacls "$(native_path "$SSH_KEY_FILE")" /inheritance:r /grant:r "${USERNAME:-$(whoami)}:F" >/dev/null; then
+	if ! MSYS2_ARG_CONV_EXCL='*' icacls "$(native_path "$SSH_KEY_FILE")" /inheritance:r /grant:r "${USERDOMAIN:+$USERDOMAIN\\}${USERNAME:-$(whoami)}:F" >/dev/null; then
 		echo "Failed to restrict the permissions of the SSH private key [$SSH_KEY_FILE] to the current user. Exiting."
 		exit 1
 	fi
