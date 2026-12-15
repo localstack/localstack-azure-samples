@@ -128,10 +128,12 @@ jobs:
 
     env:
       # The AWS and the Azure emulator ship in one image, localstack/localstack, whose dev tag is rebuilt from
-      # the emulator's main branch, so CI tests every sample against the latest emulator changes. lstk treats
-      # any localstack/localstack image as the AWS emulator and starts and intercepts the Azure emulator only
-      # from a localstack/localstack-azure image, so the jobs retag it as IMAGE_NAME:DEFAULT_TAG. The tag does
-      # not exist on Docker Hub, which lets lstk use the local image instead of pulling over it.
+      # the emulator's main branch, so CI tests every sample against the latest emulator changes. lstk takes any
+      # localstack/localstack image for the AWS emulator, and `lstk start --type azure` refuses one, passed with
+      # --image or already running on port 4566, so the jobs retag it as IMAGE_NAME:DEFAULT_TAG. lstk 1.4.0
+      # still tries to pull that tag on every start, because it reuses a local image only when the tag in its own
+      # config is pinned, and that tag is latest. Docker Hub answers "manifest unknown", so lstk logs
+      # "Could not pull ...; using the local image" and starts the retagged image.
       SOURCE_IMAGE: localstack/localstack:dev
       IMAGE_NAME: localstack/localstack-azure
       DEFAULT_TAG: unified-dev
@@ -522,8 +524,9 @@ jobs:
           docker logs --tail 100 localstack-azure
           exit 1
           EOF
-          # The same image as the Linux jobs, under the same name: run-samples.sh's `lstk az start-interception`
-          # attaches only to an emulator started from a localstack/localstack-azure image (see SOURCE_IMAGE above).
+          # The same image as the Linux jobs, under the same name: on a runner with no lstk config yet, run-samples.sh's
+          # first `lstk start --type azure` takes a running localstack/localstack container for the AWS emulator and
+          # refuses to start (see SOURCE_IMAGE above).
           for attempt in 1 2 3; do
             docker pull "$SOURCE_IMAGE" && break
             [ "$attempt" -eq 3 ] && { echo "::error::docker pull $SOURCE_IMAGE failed after 3 attempts"; exit 1; }
@@ -531,6 +534,7 @@ jobs:
             sleep 15
           done
           docker tag "$SOURCE_IMAGE" "$IMAGE"
+          docker image inspect "$IMAGE" --format '{{range .Config.Env}}{{println .}}{{end}}' | grep '^LOCALSTACK_BUILD_'
           bash "$RUNNER_TEMP/start-emulator.sh"
 
       - name: Give lstk an Azure CLI path without spaces
