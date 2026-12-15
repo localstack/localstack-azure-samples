@@ -127,8 +127,14 @@ jobs:
         shell: bash
 
     env:
+      # The AWS and the Azure emulator ship in one image, localstack/localstack, whose dev tag is rebuilt from
+      # the emulator's main branch, so CI tests every sample against the latest emulator changes. lstk treats
+      # any localstack/localstack image as the AWS emulator and starts and intercepts the Azure emulator only
+      # from a localstack/localstack-azure image, so the jobs retag it as IMAGE_NAME:DEFAULT_TAG. The tag does
+      # not exist on Docker Hub, which lets lstk use the local image instead of pulling over it.
+      SOURCE_IMAGE: localstack/localstack:dev
       IMAGE_NAME: localstack/localstack-azure
-      DEFAULT_TAG: latest
+      DEFAULT_TAG: unified-dev
       # lstk finds the container daemon on its own, and lstk 0.20.0 picked the socket of a
       # co-installed Podman instead of Docker's, then reported the running emulator as absent
       # (fixed in 0.20.1, localstack/lstk#422). DOCKER_HOST always wins over that detection,
@@ -249,11 +255,21 @@ jobs:
           docker system prune -af --volumes
           docker builder prune -af
 
-      - name: Pull LocalStack Azure Image
-        # Explicitly pull the image before starting. This mirrors the "Build Docker Image"
-        # step in localstack-pro and ensures the pull logic is separated from the start logic.
+      - name: Pull LocalStack Image
+        # Explicitly pull the image before starting, so the pull logic is separated from the start logic,
+        # then give it the name lstk runs the Azure emulator under (see SOURCE_IMAGE above).
         if: matrix.os == 'linux'
-        run: docker pull ${{ env.IMAGE_NAME }}:${{ env.DEFAULT_TAG }}
+        env:
+          TARGET_IMAGE: ${{ env.IMAGE_NAME }}:${{ env.DEFAULT_TAG }}
+        run: |
+          for attempt in 1 2 3; do
+            docker pull "${SOURCE_IMAGE}" && break
+            [ "$attempt" -eq 3 ] && { echo "::error::docker pull ${SOURCE_IMAGE} failed after 3 attempts"; exit 1; }
+            echo "docker pull attempt ${attempt} failed; retrying in 15s..."
+            sleep 15
+          done
+          docker tag "${SOURCE_IMAGE}" "${TARGET_IMAGE}"
+          docker image inspect "${TARGET_IMAGE}" --format '{{range .Config.Env}}{{println .}}{{end}}' | grep '^LOCALSTACK_BUILD_'
 
       - name: Start LocalStack
         # lstk starts the emulator and returns once its health endpoint answers, or fails when the
@@ -395,7 +411,7 @@ jobs:
         run: |
           {
             echo "MSYS_NO_PATHCONV=1"
-            echo "IMAGE=localstack/localstack-azure:latest"
+            echo "IMAGE=${IMAGE_NAME}:${DEFAULT_TAG}"
             echo "PYTHON_BIN=python"
           } >> "$GITHUB_ENV"
 
@@ -506,7 +522,15 @@ jobs:
           docker logs --tail 100 localstack-azure
           exit 1
           EOF
-          docker pull "$IMAGE"
+          # The same image as the Linux jobs, under the same name: run-samples.sh's `lstk az start-interception`
+          # attaches only to an emulator started from a localstack/localstack-azure image (see SOURCE_IMAGE above).
+          for attempt in 1 2 3; do
+            docker pull "$SOURCE_IMAGE" && break
+            [ "$attempt" -eq 3 ] && { echo "::error::docker pull $SOURCE_IMAGE failed after 3 attempts"; exit 1; }
+            echo "docker pull attempt $attempt failed; retrying in 15s..."
+            sleep 15
+          done
+          docker tag "$SOURCE_IMAGE" "$IMAGE"
           bash "$RUNNER_TEMP/start-emulator.sh"
 
       - name: Give lstk an Azure CLI path without spaces
