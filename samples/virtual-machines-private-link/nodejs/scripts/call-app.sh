@@ -39,6 +39,17 @@ if [[ ! -f "$SSH_KEY_FILE" ]]; then
 	exit 1
 fi
 
+# On Windows, az network bastion ssh runs the Windows OpenSSH client, which ignores a private key that other users can
+# read ("UNPROTECTED PRIVATE KEY FILE"). A key written by Git Bash or MSYS2 inherits the folder's permissions, which
+# usually include BUILTIN\Users, so the key keeps only the current user's access. MSYS2_ARG_CONV_EXCL stops these
+# shells from rewriting icacls' /options as paths when MSYS_NO_PATHCONV is not set. icacls exists only on Windows.
+if command -v icacls >/dev/null 2>&1; then
+	if ! MSYS2_ARG_CONV_EXCL='*' icacls "$(native_path "$SSH_KEY_FILE")" /inheritance:r /grant:r "${USERNAME:-$(whoami)}:F" >/dev/null; then
+		echo "Failed to restrict the permissions of the SSH private key [$SSH_KEY_FILE] to the current user. Exiting."
+		exit 1
+	fi
+fi
+
 # az network bastion ssh comes from the bastion extension, which uses the ssh extension
 for EXTENSION_NAME in bastion ssh; do
 	if ! az extension show --name "$EXTENSION_NAME" --only-show-errors --output none &>/dev/null; then
@@ -75,7 +86,9 @@ REMOTE_COMMAND="echo resolved:\$(getent hosts $APPLICATION_HOST | cut -d' ' -f1)
 for ((ATTEMPT = 1; ATTEMPT <= CALL_ATTEMPTS; ATTEMPT++)); do
 	echo "Attempt $ATTEMPT of $CALL_ATTEMPTS: calling [http://$APPLICATION_HOST/] $REQUEST_COUNT times from the [$CLIENT_VM_NAME] virtual machine through the [$BASTION_NAME] bastion host..."
 	# The bastion extension exits 0 whatever ssh does, so the output decides. IdentitiesOnly: ssh would offer an agent's
-	# keys before the one given here. A fresh client VM has a host key ssh has never seen, which is not kept.
+	# keys before the one given here. A fresh client VM has a host key ssh has never seen, which is not kept. -4: the
+	# extension points ssh at localhost and its tunnel listens on IPv4 alone, while Windows resolves localhost to ::1
+	# first, where the connection is refused.
 	OUTPUT=$(az network bastion ssh \
 		--name "$BASTION_NAME" \
 		--resource-group "$RESOURCE_GROUP_NAME" \
@@ -84,7 +97,7 @@ for ((ATTEMPT = 1; ATTEMPT <= CALL_ATTEMPTS; ATTEMPT++)); do
 		--username "$ADMIN_USERNAME" \
 		--ssh-key "$(native_path "$SSH_KEY_FILE")" \
 		--only-show-errors \
-		-- -o IdentitiesOnly=yes -o BatchMode=yes -o ConnectTimeout=20 -o StrictHostKeyChecking=no \
+		-- -4 -o IdentitiesOnly=yes -o BatchMode=yes -o ConnectTimeout=20 -o StrictHostKeyChecking=no \
 		-o UserKnownHostsFile=/dev/null -o LogLevel=ERROR "$REMOTE_COMMAND" 2>&1 | tr -d '\r' || true)
 
 	# No pipe into head or grep -q: under pipefail, a reader that stops early can fail the pipeline with SIGPIPE

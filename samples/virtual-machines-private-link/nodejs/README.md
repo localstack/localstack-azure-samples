@@ -162,11 +162,18 @@ az network bastion ssh \
   --auth-type ssh-key \
   --username azureuser \
   --ssh-key keys/local-test-id_ed25519 \
-  -- -o IdentitiesOnly=yes
+  -- -4 -o IdentitiesOnly=yes
 
 # On the client VM
 getent hosts app.local.internal
 curl http://app.local.internal/
+```
+
+`-4` makes ssh connect to the extension's local tunnel over IPv4, where it listens: Windows resolves `localhost` to `::1` first, and the connection is refused there.
+On Windows, the OpenSSH client also ignores a private key that other users can read, so restrict the key to your own account first, as `call-app.sh` does:
+
+```bash
+MSYS2_ARG_CONV_EXCL='*' icacls "$(cygpath -m keys/local-test-id_ed25519)" /inheritance:r /grant:r "$USERNAME:F"
 ```
 
 ## Cleanup
