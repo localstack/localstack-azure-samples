@@ -579,15 +579,17 @@ jobs:
           terraform_version: "1.5.0"
           terraform_wrapper: false
 
-      - name: Install zip from MSYS2
-        # The samples package apps with zip, which Git Bash does not ship. The runner image has MSYS2, whose
-        # zip, like a zip.exe built for Windows, opens the C:/... paths the scripts hand it.
+      - name: Install zip and unzip from MSYS2
+        # The samples package apps with zip, which Git Bash does not ship, and several deploy scripts unpack
+        # archives with unzip, which the Git Bash of the windows-2025-vs2026 runner image 20261207.335.1 no longer
+        # ships ("unzip: command not found"). The runner image has MSYS2, whose zip and unzip, like Windows
+        # builds, open the C:/... paths the scripts hand them.
         if: matrix.os == 'windows'
         shell: pwsh
-        run: C:\msys64\usr\bin\bash.exe -lc 'pacman -Sy --noconfirm --needed zip'
+        run: C:\msys64\usr\bin\bash.exe -lc 'pacman -Sy --noconfirm --needed zip unzip'
 
-      - name: Put zip, psql and sqlcmd on the PATH
-        # zip runs from MSYS2's own folder, next to the libraries it was built with. psql comes with the
+      - name: Put zip, unzip, psql and sqlcmd on the PATH
+        # zip and unzip run from MSYS2's own folder, next to the libraries it was built with. psql comes with the
         # PostgreSQL the runner image installs off the PATH; mysql is on it already. sqlcmd, which the Azure
         # SQL Database sample seeds its database with, is the Go sqlcmd release, pinned with its SHA-256.
         if: matrix.os == 'windows'
@@ -598,10 +600,11 @@ jobs:
           bin_dir="$RUNNER_TEMP/bin"
           mkdir -p "$bin_dir"
           printf '#!/bin/bash\nexec /c/msys64/usr/bin/zip.exe "$@"\n' > "$bin_dir/zip"
+          printf '#!/bin/bash\nexec /c/msys64/usr/bin/unzip.exe "$@"\n' > "$bin_dir/unzip"
           curl --silent --show-error --fail --location --retry 3 --output "$RUNNER_TEMP/sqlcmd.zip" \
             "https://github.com/microsoft/go-sqlcmd/releases/download/${SQLCMD_VERSION}/sqlcmd-windows-amd64.zip"
           echo "${SQLCMD_SHA256}  $RUNNER_TEMP/sqlcmd.zip" | sha256sum --check
-          unzip -o -q -j "$RUNNER_TEMP/sqlcmd.zip" sqlcmd.exe -d "$bin_dir"
+          "$bin_dir/unzip" -o -q -j "$RUNNER_TEMP/sqlcmd.zip" sqlcmd.exe -d "$bin_dir"
           cygpath -w "$bin_dir" >> "$GITHUB_PATH"
           echo "$PGBIN" >> "$GITHUB_PATH"
 
