@@ -127,8 +127,16 @@ jobs:
         shell: bash
 
     env:
+      # The AWS and the Azure emulator ship in one image, localstack/localstack, whose dev tag is rebuilt from
+      # the emulator's main branch, so CI tests every sample against the latest emulator changes. lstk takes any
+      # localstack/localstack image for the AWS emulator, and `lstk start --type azure` refuses one, passed with
+      # --image or already running on port 4566, so the jobs retag it as IMAGE_NAME:DEFAULT_TAG. lstk 1.4.0
+      # still tries to pull that tag on every start, because it reuses a local image only when the tag in its own
+      # config is pinned, and that tag is latest. Docker Hub answers "manifest unknown", so lstk logs
+      # "Could not pull ...; using the local image" and starts the retagged image.
+      SOURCE_IMAGE: localstack/localstack:dev
       IMAGE_NAME: localstack/localstack-azure
-      DEFAULT_TAG: latest
+      DEFAULT_TAG: unified-dev
       # lstk finds the container daemon on its own, and lstk 0.20.0 picked the socket of a
       # co-installed Podman instead of Docker's, then reported the running emulator as absent
       # (fixed in 0.20.1, localstack/lstk#422). DOCKER_HOST always wins over that detection,
@@ -249,11 +257,21 @@ jobs:
           docker system prune -af --volumes
           docker builder prune -af
 
-      - name: Pull LocalStack Azure Image
-        # Explicitly pull the image before starting. This mirrors the "Build Docker Image"
-        # step in localstack-pro and ensures the pull logic is separated from the start logic.
+      - name: Pull LocalStack Image
+        # Explicitly pull the image before starting, so the pull logic is separated from the start logic,
+        # then give it the name lstk runs the Azure emulator under (see SOURCE_IMAGE above).
         if: matrix.os == 'linux'
-        run: docker pull ${{ env.IMAGE_NAME }}:${{ env.DEFAULT_TAG }}
+        env:
+          TARGET_IMAGE: ${{ env.IMAGE_NAME }}:${{ env.DEFAULT_TAG }}
+        run: |
+          for attempt in 1 2 3; do
+            docker pull "${SOURCE_IMAGE}" && break
+            [ "$attempt" -eq 3 ] && { echo "::error::docker pull ${SOURCE_IMAGE} failed after 3 attempts"; exit 1; }
+            echo "docker pull attempt ${attempt} failed; retrying in 15s..."
+            sleep 15
+          done
+          docker tag "${SOURCE_IMAGE}" "${TARGET_IMAGE}"
+          docker image inspect "${TARGET_IMAGE}" --format '{{range .Config.Env}}{{println .}}{{end}}' | grep '^LOCALSTACK_BUILD_'
 
       - name: Start LocalStack
         # lstk starts the emulator and returns once its health endpoint answers, or fails when the
@@ -395,7 +413,7 @@ jobs:
         run: |
           {
             echo "MSYS_NO_PATHCONV=1"
-            echo "IMAGE=localstack/localstack-azure:latest"
+            echo "IMAGE=${IMAGE_NAME}:${DEFAULT_TAG}"
             echo "PYTHON_BIN=python"
           } >> "$GITHUB_ENV"
 
@@ -506,7 +524,17 @@ jobs:
           docker logs --tail 100 localstack-azure
           exit 1
           EOF
-          docker pull "$IMAGE"
+          # The same image as the Linux jobs, under the same name: on a runner with no lstk config yet, run-samples.sh's
+          # first `lstk start --type azure` takes a running localstack/localstack container for the AWS emulator and
+          # refuses to start (see SOURCE_IMAGE above).
+          for attempt in 1 2 3; do
+            docker pull "$SOURCE_IMAGE" && break
+            [ "$attempt" -eq 3 ] && { echo "::error::docker pull $SOURCE_IMAGE failed after 3 attempts"; exit 1; }
+            echo "docker pull attempt $attempt failed; retrying in 15s..."
+            sleep 15
+          done
+          docker tag "$SOURCE_IMAGE" "$IMAGE"
+          docker image inspect "$IMAGE" --format '{{range .Config.Env}}{{println .}}{{end}}' | grep '^LOCALSTACK_BUILD_'
           bash "$RUNNER_TEMP/start-emulator.sh"
 
       - name: Give lstk an Azure CLI path without spaces
@@ -555,15 +583,17 @@ jobs:
           terraform_version: "1.5.0"
           terraform_wrapper: false
 
-      - name: Install zip from MSYS2
-        # The samples package apps with zip, which Git Bash does not ship. The runner image has MSYS2, whose
-        # zip, like a zip.exe built for Windows, opens the C:/... paths the scripts hand it.
+      - name: Install zip and unzip from MSYS2
+        # The samples package apps with zip, which Git Bash does not ship, and several deploy scripts unpack
+        # archives with unzip, which the Git Bash of the windows-2025-vs2026 runner image 20261207.335.1 no longer
+        # ships ("unzip: command not found"). The runner image has MSYS2, whose zip and unzip, like Windows
+        # builds, open the C:/... paths the scripts hand them.
         if: matrix.os == 'windows'
         shell: pwsh
-        run: C:\msys64\usr\bin\bash.exe -lc 'pacman -Sy --noconfirm --needed zip'
+        run: C:\msys64\usr\bin\bash.exe -lc 'pacman -Sy --noconfirm --needed zip unzip'
 
-      - name: Put zip, psql and sqlcmd on the PATH
-        # zip runs from MSYS2's own folder, next to the libraries it was built with. psql comes with the
+      - name: Put zip, unzip, psql and sqlcmd on the PATH
+        # zip and unzip run from MSYS2's own folder, next to the libraries it was built with. psql comes with the
         # PostgreSQL the runner image installs off the PATH; mysql is on it already. sqlcmd, which the Azure
         # SQL Database sample seeds its database with, is the Go sqlcmd release, pinned with its SHA-256.
         if: matrix.os == 'windows'
@@ -574,10 +604,11 @@ jobs:
           bin_dir="$RUNNER_TEMP/bin"
           mkdir -p "$bin_dir"
           printf '#!/bin/bash\nexec /c/msys64/usr/bin/zip.exe "$@"\n' > "$bin_dir/zip"
+          printf '#!/bin/bash\nexec /c/msys64/usr/bin/unzip.exe "$@"\n' > "$bin_dir/unzip"
           curl --silent --show-error --fail --location --retry 3 --output "$RUNNER_TEMP/sqlcmd.zip" \
             "https://github.com/microsoft/go-sqlcmd/releases/download/${SQLCMD_VERSION}/sqlcmd-windows-amd64.zip"
           echo "${SQLCMD_SHA256}  $RUNNER_TEMP/sqlcmd.zip" | sha256sum --check
-          unzip -o -q -j "$RUNNER_TEMP/sqlcmd.zip" sqlcmd.exe -d "$bin_dir"
+          "$bin_dir/unzip" -o -q -j "$RUNNER_TEMP/sqlcmd.zip" sqlcmd.exe -d "$bin_dir"
           cygpath -w "$bin_dir" >> "$GITHUB_PATH"
           echo "$PGBIN" >> "$GITHUB_PATH"
 
