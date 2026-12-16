@@ -1,13 +1,15 @@
 #cloud-config
-# The custom data of the two web VMs. cloud-init installs nginx and Node.js from the Ubuntu archive at the first boot,
-# through the NAT gateway of the backend subnet (the VMs have no public IP address), runs the Node.js app below as a
-# systemd service on 127.0.0.1:3000 and makes nginx its reverse proxy on port 80, which the Application Gateway or the
-# load balancer calls. The files are written after the packages are installed (defer), so the nginx site replaces the
-# one the package ships instead of making its installation ask what to keep.
+# The custom data of the two web VMs. cloud-init installs nginx, Node.js and the DNS tools of bind9-dnsutils (dig,
+# nslookup and host) from the Ubuntu archive at the first boot, through the NAT gateway of the backend subnet (the VMs
+# have no public IP address), runs the Node.js app below as a systemd service on 127.0.0.1:3000 and makes nginx its
+# reverse proxy on port 80, which the Application Gateway or the load balancer calls. The files are written after the
+# packages are installed (defer), so the nginx site replaces the one the package ships instead of making its
+# installation ask what to keep.
 package_update: true
 packages:
   - nginx
   - nodejs
+  - bind9-dnsutils
 write_files:
   - path: /opt/hello/server.js
     permissions: "0644"

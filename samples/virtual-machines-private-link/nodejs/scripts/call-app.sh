@@ -81,8 +81,9 @@ if [[ -z "$CLIENT_VM_ID" || -z "$PRIVATE_ENDPOINT_IP" ]]; then
 	exit 1
 fi
 
-# What runs on the client VM: the address the name resolves to, then the requests, one line each
-REMOTE_COMMAND="echo resolved:\$(getent hosts $APPLICATION_HOST | cut -d' ' -f1); for i in \$(seq 1 $REQUEST_COUNT); do echo response:\$(curl -s --max-time 5 http://$APPLICATION_HOST/); done"
+# What runs on the client VM: the address dig resolves the name to (the last line of its short answer, the A record),
+# then the requests, one line each. dig comes from bind9-dnsutils, which the client VM's cloud-init makes sure of.
+REMOTE_COMMAND="echo resolved:\$(dig +short $APPLICATION_HOST | tail -n 1); for i in \$(seq 1 $REQUEST_COUNT); do echo response:\$(curl -s --max-time 5 http://$APPLICATION_HOST/); done"
 
 for ((ATTEMPT = 1; ATTEMPT <= CALL_ATTEMPTS; ATTEMPT++)); do
 	echo "Attempt $ATTEMPT of $CALL_ATTEMPTS: calling [http://$APPLICATION_HOST/] $REQUEST_COUNT times from the [$CLIENT_VM_NAME] virtual machine through the [$BASTION_NAME] bastion host..."

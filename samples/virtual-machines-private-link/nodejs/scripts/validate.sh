@@ -16,6 +16,7 @@ NAT_GATEWAY_NAME="${PREFIX}-nat-gateway-${SUFFIX}"
 BACKEND_NSG_NAME="${PREFIX}-backend-nsg-${SUFFIX}"
 WEB_VM_NAMES=("${PREFIX}-web-vm-1-${SUFFIX}" "${PREFIX}-web-vm-2-${SUFFIX}")
 CLIENT_VM_NAME="${PREFIX}-client-vm-${SUFFIX}"
+ADMIN_USERNAME='azureuser'
 WAF_POLICY_NAME="${PREFIX}-waf-policy-${SUFFIX}"
 APP_GATEWAY_NAME="${PREFIX}-app-gateway-${SUFFIX}"
 LOAD_BALANCER_NAME="${PREFIX}-ilb-${SUFFIX}"
@@ -24,6 +25,7 @@ PRIVATE_ENDPOINT_NAME="${PREFIX}-private-endpoint-${SUFFIX}"
 PRIVATE_DNS_ZONE_NAME="${PREFIX}.internal"
 PRIVATE_DNS_RECORD_NAME='app'
 BASTION_NAME="${PREFIX}-bastion-${SUFFIX}"
+CUSTOM_SCRIPT_EXTENSION_NAME='custom-script'
 
 if [[ "$FRONTEND_TYPE" != "ApplicationGateway" && "$FRONTEND_TYPE" != "LoadBalancer" ]]; then
 	echo "FRONTEND_TYPE must be ApplicationGateway or LoadBalancer, not [$FRONTEND_TYPE]"
@@ -86,15 +88,29 @@ expect "the private link service network policies of the [$PRIVATE_LINK_SUBNET_N
 expect "the number of peerings of the [$CLIENT_VNET_NAME] virtual network" \
 	"$(read_value az network vnet peering list --vnet-name "$CLIENT_VNET_NAME" --resource-group "$RESOURCE_GROUP_NAME" --query "length(@)")" "0"
 
-# 3. The three VMs run, and none has a public IP address
+# 3. The three VMs run, none has a public IP address, and each lets its admin user sign in with the SSH key alone
 for VM_NAME in "${WEB_VM_NAMES[@]}" "$CLIENT_VM_NAME"; do
+	expect "the admin user of the [$VM_NAME] virtual machine" \
+		"$(read_value az vm show --name "$VM_NAME" --resource-group "$RESOURCE_GROUP_NAME" --query osProfile.adminUsername)" "$ADMIN_USERNAME"
+	expect "the password authentication setting of the [$VM_NAME] virtual machine (disabled)" \
+		"$(read_value az vm show --name "$VM_NAME" --resource-group "$RESOURCE_GROUP_NAME" --query osProfile.linuxConfiguration.disablePasswordAuthentication)" "true"
 	expect "the power state of the [$VM_NAME] virtual machine" \
 		"$(read_value az vm get-instance-view --name "$VM_NAME" --resource-group "$RESOURCE_GROUP_NAME" --query "instanceView.statuses[?starts_with(code, 'PowerState/')].code | [0]")" "PowerState/running"
 	expect "the public IP addresses of the [$VM_NAME] virtual machine" \
 		"$(read_value az vm show --show-details --name "$VM_NAME" --resource-group "$RESOURCE_GROUP_NAME" --query publicIps)" ""
 done
 
-# 4. The frontend of the variant, with its private link resource
+# 4. The Custom Script Extension succeeded on each web VM, and the output of its command, which the instance view
+# reports, names the VM it ran on
+for WEB_VM_NAME in "${WEB_VM_NAMES[@]}"; do
+	expect "the provisioning state of the [$CUSTOM_SCRIPT_EXTENSION_NAME] extension of the [$WEB_VM_NAME] virtual machine" \
+		"$(read_value az vm extension show --name "$CUSTOM_SCRIPT_EXTENSION_NAME" --vm-name "$WEB_VM_NAME" --resource-group "$RESOURCE_GROUP_NAME" --query provisioningState)" "Succeeded"
+	CUSTOM_SCRIPT_MESSAGE=$(read_value az vm extension show --instance-view --name "$CUSTOM_SCRIPT_EXTENSION_NAME" --vm-name "$WEB_VM_NAME" --resource-group "$RESOURCE_GROUP_NAME" --query "instanceView.statuses[0].message")
+	expect "the output of the [$CUSTOM_SCRIPT_EXTENSION_NAME] extension of the [$WEB_VM_NAME] virtual machine" \
+		"$(grep -o 'Custom Script Extension ran on [^ ]*' <<<"$CUSTOM_SCRIPT_MESSAGE" || true)" "Custom Script Extension ran on $WEB_VM_NAME"
+done
+
+# 5. The frontend of the variant, with its private link resource
 if [[ "$FRONTEND_TYPE" == "ApplicationGateway" ]]; then
 	expect "the SKU of the [$APP_GATEWAY_NAME] application gateway" \
 		"$(read_value az network application-gateway show --name "$APP_GATEWAY_NAME" --resource-group "$RESOURCE_GROUP_NAME" --query sku.tier)" "WAF_v2"
@@ -126,7 +142,7 @@ else
 	PRIVATE_LINK_RESOURCE_ID=$(read_value az network private-link-service show --name "$PRIVATE_LINK_SERVICE_NAME" --resource-group "$RESOURCE_GROUP_NAME" --query id)
 fi
 
-# 5. The private endpoint targets that resource and its connection is approved
+# 6. The private endpoint targets that resource and its connection is approved
 CONNECTED_RESOURCE_ID=$(read_value az network private-endpoint show --name "$PRIVATE_ENDPOINT_NAME" --resource-group "$RESOURCE_GROUP_NAME" --query "privateLinkServiceConnections[0].privateLinkServiceId")
 expect "the resource the [$PRIVATE_ENDPOINT_NAME] private endpoint connects to" "$(lower "$CONNECTED_RESOURCE_ID")" "$(lower "$PRIVATE_LINK_RESOURCE_ID")"
 expect "the state of the [$PRIVATE_ENDPOINT_NAME] private endpoint's connection" \
@@ -134,7 +150,7 @@ expect "the state of the [$PRIVATE_ENDPOINT_NAME] private endpoint's connection"
 expect "the virtual network of the [$PRIVATE_ENDPOINT_NAME] private endpoint" \
 	"$(read_value az network private-endpoint show --name "$PRIVATE_ENDPOINT_NAME" --resource-group "$RESOURCE_GROUP_NAME" --query subnet.id | sed -E 's#.*/virtualNetworks/([^/]+)/.*#\1#')" "$CLIENT_VNET_NAME"
 
-# 6. The private DNS zone is linked to the consumer's network, and its record names the private endpoint's address
+# 7. The private DNS zone is linked to the consumer's network, and its record names the private endpoint's address
 PRIVATE_ENDPOINT_NIC_ID=$(read_value az network private-endpoint show --name "$PRIVATE_ENDPOINT_NAME" --resource-group "$RESOURCE_GROUP_NAME" --query "networkInterfaces[0].id")
 PRIVATE_ENDPOINT_IP=""
 if [[ -n "$PRIVATE_ENDPOINT_NIC_ID" ]]; then
@@ -152,7 +168,7 @@ if ! az extension show --name bastion --only-show-errors --output none &>/dev/nu
 	az extension add --name bastion --only-show-errors
 fi
 
-# 7. Azure Bastion, Standard with tunneling enabled, so the Azure CLI can open an SSH session to the client VM
+# 8. Azure Bastion, Standard with tunneling enabled, so the Azure CLI can open an SSH session to the client VM
 expect "the SKU of the [$BASTION_NAME] bastion host" \
 	"$(read_value az network bastion show --name "$BASTION_NAME" --resource-group "$RESOURCE_GROUP_NAME" --query sku.name)" "Standard"
 expect "the tunneling setting of the [$BASTION_NAME] bastion host" \

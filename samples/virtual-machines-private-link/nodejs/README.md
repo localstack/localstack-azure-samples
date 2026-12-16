@@ -16,12 +16,12 @@ The solution is composed of the following Azure resources:
    - `BackendSubnet` (`10.21.1.0/24`): the two web VMs and, in the `LoadBalancer` variant, the load balancer's frontend. A [network security group](https://learn.microsoft.com/en-us/azure/virtual-network/network-security-groups-overview) lets HTTP in from the virtual network, and a [NAT gateway](https://learn.microsoft.com/en-us/azure/nat-gateway/nat-overview) with a Standard static public IP address carries the VMs' outbound traffic, since they have no public IP address of their own.
    - `AppGatewaySubnet` (`10.21.0.0/24`, `ApplicationGateway` variant only): the Application Gateway's own subnet.
    - `PrivateLinkSubnet` (`10.21.2.0/24`): the NAT addresses of the private link configuration or of the Private Link service. Its [private link service network policies are disabled](https://learn.microsoft.com/en-us/azure/private-link/disable-private-link-service-network-policy), as both require, and Microsoft Learn asks for a subnet [dedicated to the private link configuration](https://learn.microsoft.com/en-us/azure/application-gateway/private-link-configure#subnet-considerations-for-private-link-configuration).
-3. Two web [virtual machines](https://learn.microsoft.com/en-us/azure/virtual-machines/linux/overview) (Ubuntu 24.04, `Standard_B1s`, no public IP address). At their first boot, [cloud-init](https://learn.microsoft.com/en-us/azure/virtual-machines/linux/using-cloud-init) runs the [`src/cloud-init.yaml`](./src/cloud-init.yaml) custom data: it installs nginx and Node.js, runs a small Node.js app on `127.0.0.1:3000` that answers every request with the VM's host name, and makes nginx its reverse proxy on port 80.
+3. Two web [virtual machines](https://learn.microsoft.com/en-us/azure/virtual-machines/linux/overview) (Ubuntu 24.04, `Standard_B1s`, no public IP address). At their first boot, [cloud-init](https://learn.microsoft.com/en-us/azure/virtual-machines/linux/using-cloud-init) runs the [`src/server/cloud-init.yaml`](./src/server/cloud-init.yaml) custom data: it installs nginx, Node.js and the DNS tools of `bind9-dnsutils` (`dig`, `nslookup` and `host`), runs a small Node.js app on `127.0.0.1:3000` that answers every request with the VM's host name, and makes nginx its reverse proxy on port 80. Each web VM also carries the [Custom Script Extension](https://learn.microsoft.com/en-us/azure/virtual-machines/extensions/custom-script-linux), for demonstration only (see [Custom Script Extension](#custom-script-extension)).
 4. The frontend of the variant:
    - `ApplicationGateway`: a WAF_v2 Application Gateway with a WAF policy in prevention mode (Microsoft default rule set 2.1). Its backend pool lists the private IP addresses of the two VMs, an HTTP health probe checks them, and its private link configuration hangs on the gateway's frontend IP configuration (`appGatewayFrontendIP`). A v2 gateway outside a network-isolated deployment needs a public frontend; the listener on it serves the private endpoint too.
    - `LoadBalancer`: a Standard internal load balancer whose frontend takes a private address of the backend subnet, with an HTTP health probe, a rule for TCP port 80, and the VMs' network interfaces in its backend pool. A Private Link service sits on its frontend.
 5. The consumer's virtual network (`10.22.0.0/16`), not peered with the provider's:
-   - `DefaultSubnet` (`10.22.0.0/24`): the client VM and a [private endpoint](https://learn.microsoft.com/en-us/azure/private-link/private-endpoint-overview) to the Application Gateway (group id `appGatewayFrontendIP`) or to the Private Link service. The deploying identity can approve connections to the gateway or the Private Link service, so the connection is approved at once.
+   - `DefaultSubnet` (`10.22.0.0/24`): the client VM, whose [`src/client/cloud-init.yaml`](./src/client/cloud-init.yaml) custom data makes sure `dig`, `nslookup` and `host` are installed (Azure's Ubuntu image already has them), and a [private endpoint](https://learn.microsoft.com/en-us/azure/private-link/private-endpoint-overview) to the Application Gateway (group id `appGatewayFrontendIP`) or to the Private Link service. The deploying identity can approve connections to the gateway or the Private Link service, so the connection is approved at once.
    - `AzureBastionSubnet` (`10.22.1.0/26`): Azure Bastion (Standard, with native client support), which opens SSH sessions to the client VM.
 6. A [private DNS zone](https://learn.microsoft.com/en-us/azure/dns/private-dns-overview) `<prefix>.internal`, linked to the consumer's network, whose `app` A record holds the private endpoint's address. Azure creates no DNS record for a private endpoint to an Application Gateway or a Private Link service, so the deployment writes it.
 
@@ -44,25 +44,29 @@ flowchart LR
         subgraph backend["BackendSubnet, NSG"]
             vm1["Web VM 1<br/>nginx + Node.js"]
             vm2["Web VM 2<br/>nginx + Node.js"]
+            cse[["Custom Script Extension 2.1<br/>demo only"]]
         end
         nat["NAT gateway<br/>Standard static public IP"]
     end
 
     internet((Internet))
 
-    operator -->|"az network bastion ssh"| bastion
+    operator -->|"az network bastion ssh<br/>or the portal's Bastion page"| bastion
     bastion -->|"SSH"| client
     client -. "resolves app.&lt;prefix&gt;.internal" .-> dns
     client -->|"HTTP to the private endpoint's address"| pe
     pe ==>|"Private Link"| front
     front --> vm1
     front --> vm2
+    cse -. "runs on each web VM:<br/>writes /var/www/cse-demo.txt" .-> vm1
+    cse -.-> vm2
     backend -->|"outbound: apt packages"| nat
     nat --> internet
 
     style consumer fill:#ffffff,stroke:#999999,color:#333333
     style provider fill:#ffffff,stroke:#999999,color:#333333
     style backend fill:#ffffff,stroke:#bbbbbb,color:#333333
+    style cse fill:#f5f5f5,stroke:#999999,stroke-dasharray: 4 3,color:#333333
 ```
 
 The life of a request: an operator opens an SSH session to the client VM through Azure Bastion → on the client VM, `app.<prefix>.internal` resolves through the private DNS zone to the private endpoint's address → the request goes through Private Link to the Application Gateway's listener or to the load balancer's rule → it is forwarded to one of the two web VMs, where nginx hands it to the Node.js app → the app answers with its host name, so repeated calls show both VMs.
@@ -92,7 +96,7 @@ To deploy to real Azure instead, stop the interception (`lstk az stop-intercepti
 
 ## Deployment
 
-Every deployment method reads the same variables: `PREFIX` and `SUFFIX` (default `local` and `test`) build the resource names, `FRONTEND_TYPE` picks the variant (`ApplicationGateway` or `LoadBalancer`), `LOCATION` the region (default `westeurope`) and `VM_SIZE` the size of the three VMs (default `Standard_B1s`). The two variants share resource names, so give each its own `PREFIX` (and with it its own resource group). With the same `PREFIX`, the Azure CLI scripts and Bicep do not turn an existing deployment of one variant into the other, and Terraform replaces it (see `terraform/README.md`). Each method generates an SSH key pair for the VMs' admin user in the sample's `keys` folder, which git ignores, unless one already exists for the same `PREFIX` and `SUFFIX`.
+Every deployment method reads the same variables: `PREFIX` and `SUFFIX` (default `local` and `test`) build the resource names, `FRONTEND_TYPE` picks the variant (`ApplicationGateway` or `LoadBalancer`), `LOCATION` the region (default `westeurope`) and `VM_SIZE` the size of the three VMs (default `Standard_B1s`). The two variants share resource names, so give each its own `PREFIX` (and with it its own resource group). With the same `PREFIX`, the Azure CLI scripts and Bicep do not turn an existing deployment of one variant into the other, and Terraform replaces it (see `terraform/README.md`). Each method generates an SSH key pair for the VMs' admin user in the sample's `keys` folder, which git ignores, unless one already exists for the same `PREFIX` and `SUFFIX` (see [Virtual machine credentials](#virtual-machine-credentials)).
 
 ### Azure CLI scripts
 
@@ -121,6 +125,99 @@ bash deploy.sh
 
 The Bicep template deploys the same resources through the modules in [bicep/modules](./bicep/modules), with the variant picked by the `frontendType` parameter. See [bicep/README.md](./bicep/README.md).
 
+## Virtual machine credentials
+
+The three VMs share one admin user, `azureuser`, who signs in with an SSH key alone: every provisioning method gives the VMs a public key, sets no password and disables password authentication.
+
+| Method | Admin user name | SSH key and password authentication |
+|---|---|---|
+| Azure CLI scripts | `ADMIN_USERNAME='azureuser'` in [`scripts/deploy.sh`](./scripts/deploy.sh) | `az vm create --admin-username "$ADMIN_USERNAME" --ssh-key-values <public key file>`. With a public key and no password, the Azure CLI uses its Linux default, `--authentication-type ssh`, which disables password authentication. |
+| Bicep | `param adminUsername string = 'azureuser'` in [`bicep/main.bicep`](./bicep/main.bicep) | `bicep/deploy.sh` exports the public key as `SSH_PUBLIC_KEY`, `main.bicepparam` reads it into `sshPublicKey`, and [`bicep/modules/virtual-machine.bicep`](./bicep/modules/virtual-machine.bicep) sets `disablePasswordAuthentication: true` and writes the key to `/home/azureuser/.ssh/authorized_keys`. |
+| Terraform | `variable "admin_username"` (default `azureuser`) in [`terraform/variables.tf`](./terraform/variables.tf), which `terraform/deploy.sh` sets with `-var "admin_username=$ADMIN_USERNAME"` from its own `ADMIN_USERNAME='azureuser'` | `terraform/deploy.sh` passes the public key as `-var "ssh_public_key=..."`, and each `azurerm_linux_virtual_machine` in [`terraform/main.tf`](./terraform/main.tf) puts it in an `admin_ssh_key` block and sets no `admin_password`, so `disable_password_authentication` keeps its default, `true`. |
+
+- **Method**: the way the sample is deployed.
+- **Admin user name**: where the method defines the user name.
+- **SSH key and password authentication**: how the public key reaches the VMs and what turns password authentication off.
+
+`scripts/validate.sh` checks the result on each VM: the admin user is `azureuser` and `disablePasswordAuthentication` is `true`.
+
+### The SSH key pair
+
+Each deploy script (`scripts/deploy.sh`, `bicep/deploy.sh` and `terraform/deploy.sh`) makes the key pair before it creates any VM, with:
+
+```bash
+ssh-keygen -q -t ed25519 -N "" -C azureuser -f keys/<PREFIX>-<SUFFIX>-id_ed25519
+```
+
+- The key is an Ed25519 key without a passphrase, with the comment `azureuser`. The private key is `keys/<PREFIX>-<SUFFIX>-id_ed25519` and the public key is the same name with `.pub`; with the defaults, `keys/local-test-id_ed25519`.
+- When the private key file already exists, the script reuses the pair. The three methods build the same file name from `PREFIX` and `SUFFIX`, so they share one pair, and a rerun keeps the key the VMs already trust.
+- Only the public key goes into the VMs' configuration, as their authorized key. The private key stays in the `keys` folder, which the sample's `.gitignore` keeps out of git, and you hand it over only when you open a session: to your SSH client with `az network bastion ssh`, or to Azure Bastion on the portal's **Bastion** page.
+- `scripts/cleanup.sh` deletes both files after it deletes the resource group.
+
+### Which user and key to use
+
+Every SSH session uses the same user and the same private key. Only the client VM can be reached, through Azure Bastion; the web VMs sit in the provider's network, which the Bastion host cannot see.
+
+| Connection | User | Private key |
+|---|---|---|
+| `scripts/call-app.sh` | `azureuser`, built in | `keys/<PREFIX>-<SUFFIX>-id_ed25519`, found from `PREFIX` and `SUFFIX` |
+| `az network bastion ssh` (see [Calling the application by hand](#calling-the-application-by-hand)) | `--username azureuser` | `--ssh-key keys/<PREFIX>-<SUFFIX>-id_ed25519` |
+| Azure Portal, **Connect** > **Bastion** (see [Connecting from the Azure Portal](#connecting-from-the-azure-portal)) | **Username**: `azureuser` | **Local File**: `keys/<PREFIX>-<SUFFIX>-id_ed25519` |
+
+- **Connection**: the tool or page that opens the SSH session to the client VM.
+- **User**: what to give as the user name.
+- **Private key**: the file to give as the key; always the file without `.pub`.
+
+## Custom Script Extension
+
+The two web VMs carry the [Custom Script Extension for Linux](https://learn.microsoft.com/en-us/azure/virtual-machines/extensions/custom-script-linux), version 2, only to show how the extension works. The sample does not need it: cloud-init already configures the VMs at their first boot.
+
+Every method gives each web VM the same extension, named `custom-script`:
+
+| Property | Value |
+|---|---|
+| `publisher` | `Microsoft.Azure.Extensions` |
+| `type` | `CustomScript` |
+| `typeHandlerVersion` | `2.1`, with automatic minor version upgrades |
+| `protectedSettings` | the content of [`src/server/custom-script-settings.json`](./src/server/custom-script-settings.json) |
+
+- **Property**: the property of the `Microsoft.Compute/virtualMachines/extensions` resource.
+- **Value**: what the sample sets it to.
+
+`scripts/deploy.sh` sets it with `az vm extension set --name CustomScript --extension-instance-name custom-script --publisher Microsoft.Azure.Extensions --version 2.1 --protected-settings src/server/custom-script-settings.json`.
+In Bicep, [`bicep/modules/virtual-machine.bicep`](./bicep/modules/virtual-machine.bicep) declares a `Microsoft.Compute/virtualMachines/extensions` resource, and `bicep/main.bicep` passes it the file's content with `loadJsonContent`.
+In Terraform, an `azurerm_virtual_machine_extension` in [`terraform/main.tf`](./terraform/main.tf) reads the file with `file`.
+
+The file holds one setting, `commandToExecute`, a command that writes a marker file and prints its line:
+
+```bash
+mkdir -p /var/www && echo "Custom Script Extension ran on $(hostname) at $(date -u +%FT%TZ)" | tee /var/www/cse-demo.txt
+```
+
+Microsoft Learn recommends protected settings, which are encrypted with a key known only to Azure and the VM, so the command goes there; the extension rejects a configuration that sets it in both the public and the protected settings.
+The extension runs the command once, as root, and its instance view reports the end of the command's standard output and standard error.
+`scripts/validate.sh` checks, on each web VM, that the extension succeeded and that its output names the VM. To read the output yourself:
+
+```bash
+az vm extension show \
+  --name custom-script \
+  --vm-name local-web-vm-1-test \
+  --resource-group local-rg \
+  --instance-view \
+  --query "instanceView.statuses[0].message" \
+  --output tsv
+```
+
+```text
+Enable succeeded:
+[stdout]
+Custom Script Extension ran on local-web-vm-1-test at 2026-12-16T18:13:15Z
+
+[stderr]
+```
+
+On a second run, the Azure CLI scripts leave an extension that already succeeded alone. To make the extension run the command again, give it a new value of its optional `timestamp` setting, which exists for that purpose.
+
 ## Testing
 
 ```bash
@@ -132,13 +229,14 @@ Set the same `PREFIX`, `SUFFIX` and `FRONTEND_TYPE` as the deployment. `validate
 
 1. The backend subnet sends its outbound traffic through the NAT gateway, whose public IP address is Standard and static, and carries the network security group; the private link subnet has its private link service network policies disabled.
 2. The two virtual networks are not peered.
-3. The three VMs are running and have no public IP address.
-4. `ApplicationGateway`: the gateway is WAF_v2, provisioned and running, uses the WAF policy in prevention mode, has one private link configuration and lists two backend addresses. `LoadBalancer`: the load balancer is Standard, its frontend sits in the backend subnet, its backend pool holds the two network interfaces and its probe is HTTP; the Private Link service is provisioned.
-5. The private endpoint sits in the consumer's network, targets the gateway or the Private Link service, and its connection is approved.
-6. The private DNS zone is linked to the consumer's network, and its `app` record holds the private endpoint's address.
-7. Azure Bastion is Standard, with tunneling enabled.
+3. The three VMs are running and have no public IP address, their admin user is `azureuser` and password authentication is disabled.
+4. The Custom Script Extension succeeded on each web VM, and the output it reports names that VM.
+5. `ApplicationGateway`: the gateway is WAF_v2, provisioned and running, uses the WAF policy in prevention mode, has one private link configuration and lists two backend addresses. `LoadBalancer`: the load balancer is Standard, its frontend sits in the backend subnet, its backend pool holds the two network interfaces and its probe is HTTP; the Private Link service is provisioned.
+6. The private endpoint sits in the consumer's network, targets the gateway or the Private Link service, and its connection is approved.
+7. The private DNS zone is linked to the consumer's network, and its `app` record holds the private endpoint's address.
+8. Azure Bastion is Standard, with tunneling enabled.
 
-`call-app.sh` calls the application the way a consumer does. It opens an SSH session to the client VM through Azure Bastion (`az network bastion ssh` with the generated private key), resolves `app.<prefix>.internal` there and calls it ten times with `curl`. It retries up to 40 times, 15 seconds apart, until the name resolves to the private endpoint's address and both web VMs have answered: the VMs install their packages at the first boot, and the health probe needs a round to find them healthy.
+`call-app.sh` calls the application the way a consumer does. It opens an SSH session to the client VM through Azure Bastion (`az network bastion ssh` with the generated private key), resolves `app.<prefix>.internal` there with `dig` and calls it ten times with `curl`. It retries up to 40 times, 15 seconds apart, until the name resolves to the private endpoint's address and both web VMs have answered: the VMs install their packages at the first boot, and the health probe needs a round to find them healthy.
 
 ```text
 [app.local.internal] resolves to the private endpoint's address [10.22.0.5] on the client VM
@@ -172,9 +270,66 @@ az network bastion ssh \
   -- -4 -o IdentitiesOnly=yes
 
 # On the client VM
-getent hosts app.local.internal
+dig +short app.local.internal
 curl http://app.local.internal/
 ```
+
+### Connecting from the Azure Portal
+
+The emulator serves a web portal modelled on the Azure portal, and its **Bastion** page opens an SSH session to a VM in a browser tab, as the Azure portal does through Azure Bastion. With the sample deployed with the default `PREFIX` and `SUFFIX`:
+
+1. Open <https://localhost.localstack.cloud:4566/_localstack/portal/> and select **Sign in**. The portal signs you in as a local developer of the emulated tenant; no credentials are involved.
+2. Type `Virtual machines` in the search box at the top and select **Virtual machines** under **Services**, or open **All resources** in the left menu. Select `local-client-vm-test`.
+3. In the VM's menu, under **Connect**, select **Bastion**. The page reads **Using Bastion: local-bastion-test, SKU Standard**. Fill in the form:
+
+   | Field | Value |
+   |---|---|
+   | **Username** | `azureuser` |
+   | **Authentication Type** | **SSH Private Key from Local File** |
+   | **Local File** | `keys/local-test-id_ed25519` in the sample's folder: the private key, not the `.pub` file |
+   | **SSH Passphrase** | empty: the key has no passphrase |
+   | **Open in new browser tab** | selected (the default) |
+
+   - **Field**: the label on the **Bastion** page.
+   - **Value**: what to enter or select.
+
+4. Select **Connect**. A new tab opens with a shell on the client VM, at the `azureuser@local-client-vm-test:~$` prompt.
+5. Call the application six times, then look up its name:
+
+   ```bash
+   for i in 1 2 3 4 5 6; do curl -s http://app.local.internal; done
+   dig +short app.local.internal
+   ```
+
+   The requests alternate between the two web VMs, and the name resolves to the private endpoint's address. On the emulator:
+
+   ```text
+   {"message":"Hello World from host local-web-vm-2-test!","hostname":"local-web-vm-2-test","path":"/","time":"2026-12-16T18:16:43.218Z"}
+   {"message":"Hello World from host local-web-vm-1-test!","hostname":"local-web-vm-1-test","path":"/","time":"2026-12-16T18:16:43.228Z"}
+   {"message":"Hello World from host local-web-vm-2-test!","hostname":"local-web-vm-2-test","path":"/","time":"2026-12-16T18:16:43.239Z"}
+   {"message":"Hello World from host local-web-vm-1-test!","hostname":"local-web-vm-1-test","path":"/","time":"2026-12-16T18:16:43.249Z"}
+   {"message":"Hello World from host local-web-vm-2-test!","hostname":"local-web-vm-2-test","path":"/","time":"2026-12-16T18:16:43.260Z"}
+   {"message":"Hello World from host local-web-vm-1-test!","hostname":"local-web-vm-1-test","path":"/","time":"2026-12-16T18:16:43.272Z"}
+   10.22.0.5
+   ```
+
+   On Azure, in a deployment with `PREFIX=pscseag`, the same commands with `app.pscseag.internal` print:
+
+   ```text
+   {"message":"Hello World from host pscseag-web-vm-2-test!","hostname":"pscseag-web-vm-2-test","path":"/","time":"2026-12-16T17:36:11.412Z"}
+   {"message":"Hello World from host pscseag-web-vm-1-test!","hostname":"pscseag-web-vm-1-test","path":"/","time":"2026-12-16T17:36:11.437Z"}
+   ...
+   10.22.0.5
+   ```
+
+`nslookup app.local.internal` and `host app.local.internal` give the same address. Every VM has the three tools, which come from the `bind9-dnsutils` package: the web VMs' [`src/server/cloud-init.yaml`](./src/server/cloud-init.yaml) installs it, and the client VM's [`src/client/cloud-init.yaml`](./src/client/cloud-init.yaml) installs it when the image lacks `dig`.
+
+Two details of the form:
+
+- It does not keep the key. After **Connect**, the **Local File** field is empty again, so choose the file again for the next session.
+- On Windows, the browser's file picker shows the Windows file system. If you deployed from WSL, the `keys` folder is in the Linux file system, under `\\wsl.localhost\<distribution>\` followed by the sample's path; type that path in the picker's address bar. The key file has no extension, so look for `local-test-id_ed25519` without `.pub`.
+
+On Azure, the same flow runs in the [Azure portal](https://portal.azure.com): open the VM, select **Connect** > **Connect via Bastion**, or **Bastion** in the left menu, and fill in the same fields, as described in [Create an SSH connection to a Linux VM using Azure Bastion](https://learn.microsoft.com/en-us/azure/bastion/bastion-connect-vm-ssh-linux) (the **SSH private key from local file** tab). The names carry your own `PREFIX` and `SUFFIX`.
 
 ## Cleanup
 
@@ -189,7 +344,9 @@ The script deletes the resource group, waits until it is gone, and removes the S
 - **Virtual machines** run as Docker containers started from an Ubuntu 24.04 image with systemd, sshd and cloud-init, which the emulator builds the first time a VM needs it. cloud-init runs the custom data as on Azure, and the packages come from the Ubuntu archive.
 - **Traffic** follows the virtual networks: a VM's traffic goes through its subnet's routes and network security groups, a private endpoint delivers a connection to the Application Gateway's listener or to the load balancer's rule behind the Private Link service, and the gateway's and the load balancer's health probes decide which VM gets each request. A web VM sees the connections come from the emulator's address, where on Azure they come from an Application Gateway instance or from the Private Link service's NAT address.
 - **Outbound traffic** of the web VMs leaves from the emulator's host address rather than from the NAT gateway's public IP address.
-- **Azure Bastion** opens real SSH sessions to the client VM, so `az network bastion ssh` works as on Azure.
+- **Azure Bastion** opens real SSH sessions to the client VM, so `az network bastion ssh` and the portal's **Bastion** page work as on Azure.
+- **The Custom Script Extension** runs `commandToExecute` in the web VM as on Azure, and its instance view reports the command's output in the same format.
+- **The VM image** is a minimized Ubuntu 24.04, without the DNS tools Azure's Ubuntu image ships. The client VM's cloud-init installs them, from the Ubuntu archive, only where they are missing.
 - **DNS**: the client VM resolves the private DNS zone through LocalStack's DNS server, which must be running (it is by default).
 
 ## References
@@ -200,4 +357,6 @@ The script deletes the resource group, waits until it is gone, and removes the S
 - [Disable network policies for Private Link service source IP](https://learn.microsoft.com/en-us/azure/private-link/disable-private-link-service-network-policy)
 - [Azure NAT Gateway](https://learn.microsoft.com/en-us/azure/nat-gateway/nat-overview)
 - [Connect to a VM using Bastion and the native client](https://learn.microsoft.com/en-us/azure/bastion/connect-vm-native-client-linux)
+- [Create an SSH connection to a Linux VM using Azure Bastion](https://learn.microsoft.com/en-us/azure/bastion/bastion-connect-vm-ssh-linux)
+- [Use the Azure Custom Script Extension Version 2 with Linux virtual machines](https://learn.microsoft.com/en-us/azure/virtual-machines/extensions/custom-script-linux)
 - [LocalStack for Azure](https://docs.localstack.cloud/azure/)
