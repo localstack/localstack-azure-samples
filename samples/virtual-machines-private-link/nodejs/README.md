@@ -101,7 +101,8 @@ The life of a request: an operator opens an SSH session to the client VM through
 - [lstk CLI](https://docs.localstack.cloud/aws/developer-tools/running-localstack/lstk/)
 - [Terraform](https://developer.hashicorp.com/terraform/downloads) (for the Terraform deployment)
 - [Bicep](https://learn.microsoft.com/en-us/azure/azure-resource-manager/bicep/install) (for the Bicep deployment)
-- A LocalStack account with a valid `LOCALSTACK_AUTH_TOKEN` (see the [Auth Token guide](https://docs.localstack.cloud/getting-started/auth-token/)), and a LocalStack version that supports the Azure Monitor Agent
+- A LocalStack account with a valid `LOCALSTACK_AUTH_TOKEN` (see the [Auth Token guide](https://docs.localstack.cloud/getting-started/auth-token/))
+- The `localstack/localstack-azure:dev` image: the emulator's Azure Monitor Agent support, which the monitoring part of this sample needs, is not in a numbered LocalStack release yet
 
 ## Setup
 
@@ -109,7 +110,7 @@ Start the LocalStack Azure emulator and route the Azure CLI to it:
 
 ```bash
 export LOCALSTACK_AUTH_TOKEN=<your_auth_token>
-lstk start --type azure
+lstk start --type azure --image localstack/localstack-azure:dev
 lstk az start-interception
 az login --service-principal -u any-app -p any-pass --tenant any-tenant
 ```
