@@ -166,7 +166,7 @@ resource "azurerm_linux_virtual_machine" "web" {
   size                  = var.vm_size
   admin_username        = var.admin_username
   network_interface_ids = [azurerm_network_interface.web[count.index].id]
-  custom_data           = filebase64("${path.module}/../src/cloud-init.yaml")
+  custom_data           = filebase64("${path.module}/../src/server/cloud-init.yaml")
   tags                  = var.tags
 
   admin_ssh_key {
@@ -193,7 +193,23 @@ resource "azurerm_linux_virtual_machine" "web" {
   ]
 }
 
-# The client VM in the consumer's network, reached only through Azure Bastion
+# The Custom Script Extension (version 2) on each web VM, for demonstration only: cloud-init already configures them. Its
+# protected settings, shared with the Azure CLI scripts and Bicep, hold a command that writes a marker file and prints
+# its line, which the extension's instance view reports (scripts/validate.sh checks it).
+resource "azurerm_virtual_machine_extension" "custom_script" {
+  count                      = length(local.web_vm_names)
+  name                       = "custom-script"
+  virtual_machine_id         = azurerm_linux_virtual_machine.web[count.index].id
+  publisher                  = "Microsoft.Azure.Extensions"
+  type                       = "CustomScript"
+  type_handler_version       = "2.1"
+  auto_upgrade_minor_version = true
+  protected_settings         = file("${path.module}/../src/server/custom-script-settings.json")
+  tags                       = var.tags
+}
+
+# The client VM in the consumer's network, reached only through Azure Bastion. Its custom data makes sure the DNS tools
+# (dig, nslookup and host) are installed.
 resource "azurerm_network_interface" "client" {
   name                = "${local.client_vm_name}-nic"
   location            = azurerm_resource_group.example.location
@@ -215,6 +231,7 @@ resource "azurerm_linux_virtual_machine" "client" {
   size                  = var.vm_size
   admin_username        = var.admin_username
   network_interface_ids = [azurerm_network_interface.client.id]
+  custom_data           = filebase64("${path.module}/../src/client/cloud-init.yaml")
   tags                  = var.tags
 
   admin_ssh_key {

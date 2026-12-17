@@ -55,6 +55,11 @@ PRIVATE_DNS_LINK_NAME="link-to-${CLIENT_VNET_NAME}"
 BASTION_NAME="${PREFIX}-bastion-${SUFFIX}"
 BASTION_PUBLIC_IP_NAME="${PREFIX}-bastion-pip-${SUFFIX}"
 BASTION_SKU='Standard'
+# The Custom Script Extension of the web VMs, for demonstration only: cloud-init already configures them
+CUSTOM_SCRIPT_EXTENSION_NAME='custom-script'
+CUSTOM_SCRIPT_TYPE='CustomScript'
+CUSTOM_SCRIPT_PUBLISHER='Microsoft.Azure.Extensions'
+CUSTOM_SCRIPT_VERSION='2.1'
 HTTP_PORT=80
 TAGS=(environment=test iac=az-cli)
 CURRENT_DIR="$(cd "$(dirname "$0")" && pwd)"
@@ -72,7 +77,11 @@ native_path() {
 	fi
 }
 
-CLOUD_INIT_FILE="$(native_path "$CURRENT_DIR/../src/cloud-init.yaml")"
+CLOUD_INIT_FILE="$(native_path "$CURRENT_DIR/../src/server/cloud-init.yaml")"
+CLIENT_CLOUD_INIT_FILE="$(native_path "$CURRENT_DIR/../src/client/cloud-init.yaml")"
+# The extension's protected settings: a command that writes a marker file and prints its line, which the extension's
+# instance view reports (scripts/validate.sh checks it). Bicep and Terraform read the same file.
+CUSTOM_SCRIPT_SETTINGS_FILE="$(native_path "$CURRENT_DIR/../src/server/custom-script-settings.json")"
 
 if [[ "$FRONTEND_TYPE" != "ApplicationGateway" && "$FRONTEND_TYPE" != "LoadBalancer" ]]; then
 	echo "FRONTEND_TYPE must be ApplicationGateway or LoadBalancer, not [$FRONTEND_TYPE]"
@@ -300,7 +309,48 @@ for WEB_VM_NAME in "${WEB_VM_NAMES[@]}"; do
 	fi
 done
 
-# The client VM in the consumer's network, reached only through Azure Bastion
+# The Custom Script Extension (version 2) on each web VM, for demonstration only. The command goes in the protected
+# settings, as Microsoft Learn recommends. A rerun leaves an extension that succeeded alone. The extension runs its
+# command once per configuration, so one in any other state is removed and set again, as Microsoft Learn's "Rerun a VM
+# extension" describes.
+for WEB_VM_NAME in "${WEB_VM_NAMES[@]}"; do
+	echo "Checking if the [$CUSTOM_SCRIPT_EXTENSION_NAME] extension succeeded on the [$WEB_VM_NAME] virtual machine..."
+	CUSTOM_SCRIPT_STATE=$(az vm extension show \
+		--name "$CUSTOM_SCRIPT_EXTENSION_NAME" \
+		--vm-name "$WEB_VM_NAME" \
+		--resource-group "$RESOURCE_GROUP_NAME" \
+		--query provisioningState \
+		--output tsv \
+		--only-show-errors 2>/dev/null | tr -d '\r' || true)
+	if [[ "$CUSTOM_SCRIPT_STATE" != "Succeeded" ]]; then
+		if [[ -n "$CUSTOM_SCRIPT_STATE" ]]; then
+			echo "Removing the [$CUSTOM_SCRIPT_EXTENSION_NAME] extension in the [$CUSTOM_SCRIPT_STATE] state from the [$WEB_VM_NAME] virtual machine..."
+			az vm extension delete \
+				--name "$CUSTOM_SCRIPT_EXTENSION_NAME" \
+				--vm-name "$WEB_VM_NAME" \
+				--resource-group "$RESOURCE_GROUP_NAME" \
+				--only-show-errors \
+				--output none
+		fi
+		echo "Setting the [$CUSTOM_SCRIPT_EXTENSION_NAME] extension on the [$WEB_VM_NAME] virtual machine..."
+		az vm extension set \
+			--name "$CUSTOM_SCRIPT_TYPE" \
+			--extension-instance-name "$CUSTOM_SCRIPT_EXTENSION_NAME" \
+			--publisher "$CUSTOM_SCRIPT_PUBLISHER" \
+			--version "$CUSTOM_SCRIPT_VERSION" \
+			--vm-name "$WEB_VM_NAME" \
+			--resource-group "$RESOURCE_GROUP_NAME" \
+			--protected-settings "$CUSTOM_SCRIPT_SETTINGS_FILE" \
+			--only-show-errors \
+			--output none
+		echo "[$CUSTOM_SCRIPT_EXTENSION_NAME] extension successfully set on the [$WEB_VM_NAME] virtual machine"
+	else
+		echo "[$CUSTOM_SCRIPT_EXTENSION_NAME] extension already succeeded on the [$WEB_VM_NAME] virtual machine"
+	fi
+done
+
+# The client VM in the consumer's network, reached only through Azure Bastion. Its custom data makes sure the DNS tools
+# (dig, nslookup and host) are installed.
 echo "Checking if [$CLIENT_VM_NAME] virtual machine exists in the [$RESOURCE_GROUP_NAME] resource group..."
 if ! resource_exists az vm show --name "$CLIENT_VM_NAME" --resource-group "$RESOURCE_GROUP_NAME"; then
 	echo "Creating [$CLIENT_VM_NAME] virtual machine..."
@@ -317,6 +367,7 @@ if ! resource_exists az vm show --name "$CLIENT_VM_NAME" --resource-group "$RESO
 		--nsg "" \
 		--admin-username "$ADMIN_USERNAME" \
 		--ssh-key-values "$SSH_PUBLIC_KEY_FILE" \
+		--custom-data "$CLIENT_CLOUD_INIT_FILE" \
 		--tags "${TAGS[@]}" \
 		--only-show-errors \
 		--output none

@@ -146,7 +146,9 @@ module webVirtualMachines 'modules/virtual-machine.bicep' = [
       vmSize: vmSize
       adminUsername: adminUsername
       sshPublicKey: sshPublicKey
-      customData: loadFileAsBase64('../src/cloud-init.yaml')
+      customData: loadFileAsBase64('../src/server/cloud-init.yaml')
+      // For demonstration only: cloud-init already configures the web VMs
+      customScriptProtectedSettings: loadJsonContent('../src/server/custom-script-settings.json')
       loadBalancerBackendPoolIds: isApplicationGateway
         ? []
         : [
@@ -165,6 +167,7 @@ module clientVirtualMachine 'modules/virtual-machine.bicep' = {
     vmSize: vmSize
     adminUsername: adminUsername
     sshPublicKey: sshPublicKey
+    customData: loadFileAsBase64('../src/client/cloud-init.yaml')
     tags: tags
   }
 }

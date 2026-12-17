@@ -19,6 +19,9 @@ param sshPublicKey string
 @description('The custom data of the virtual machine, base64-encoded: a cloud-init file. None when omitted.')
 param customData string?
 
+@description('The protected settings of a Custom Script Extension (version 2) to run on the virtual machine, such as its commandToExecute. No extension when empty. Not a secure parameter: the sample\'s command holds no secret.')
+param customScriptProtectedSettings object = {}
+
 @description('The resource ids of the load balancer backend pools the network interface joins.')
 param loadBalancerBackendPoolIds string[] = []
 
@@ -98,6 +101,22 @@ resource virtualMachine 'Microsoft.Compute/virtualMachines@2024-07-01' = {
         }
       ]
     }
+  }
+}
+
+// The Custom Script Extension for Linux, version 2, which runs a command in the VM's guest as root and reports its output
+// in the extension's instance view
+resource customScriptExtension 'Microsoft.Compute/virtualMachines/extensions@2024-07-01' = if (!empty(customScriptProtectedSettings)) {
+  parent: virtualMachine
+  name: 'custom-script'
+  location: location
+  tags: tags
+  properties: {
+    publisher: 'Microsoft.Azure.Extensions'
+    type: 'CustomScript'
+    typeHandlerVersion: '2.1'
+    autoUpgradeMinorVersion: true
+    protectedSettings: customScriptProtectedSettings
   }
 }
 
