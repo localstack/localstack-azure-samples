@@ -3,7 +3,7 @@
 
 PREFIX="${PREFIX:-local}"
 SUFFIX="${SUFFIX:-test}"
-LOCATION='westeurope'
+LOCATION="${LOCATION:-westeurope}"
 RESOURCE_GROUP_NAME="${PREFIX}-rg"
 WEB_APP_NAME="${PREFIX}-webapp-redis-${SUFFIX}"
 # The App Service plan and the Azure Managed Redis cluster are named after the web app

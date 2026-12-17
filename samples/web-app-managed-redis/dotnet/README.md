@@ -118,6 +118,8 @@ MANAGED_IDENTITY_TYPE=UserAssigned bash bicep/deploy.sh
 MANAGED_IDENTITY_TYPE=UserAssigned bash scripts/validate.sh
 ```
 
+The deployments create the resources in West Europe. Set `LOCATION` to use another region, for example when Azure answers `CacheCapacityUnavailable` because the Azure Managed Redis SKU has no capacity left there: `LOCATION=swedencentral bash scripts/deploy.sh`.
+
 With a managed identity, each deployment:
 
 - gives the web app a system-assigned managed identity, or creates a user-assigned managed identity, assigns it to the web app, and passes its client id in the `AZURE_CLIENT_ID` app setting

@@ -3,7 +3,7 @@
 # Variables
 PREFIX="${PREFIX:-local}"
 SUFFIX="${SUFFIX:-test}"
-LOCATION='westeurope'
+LOCATION="${LOCATION:-westeurope}"
 CURRENT_DIR="$(cd "$(dirname "$0")" && pwd)"
 
 # The web app reaches the Azure Managed Redis database with Microsoft Entra ID, as a managed identity the database's
