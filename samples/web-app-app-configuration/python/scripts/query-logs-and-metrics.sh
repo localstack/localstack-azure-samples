@@ -397,16 +397,10 @@ query_workspace \
 	"AppServicePlatformLogs | project TimeGenerated, Level, Message | order by TimeGenerated desc | take 10" \
 	"[].{Time:TimeGenerated,Level:Level,Message:Message}"
 
-# The requests to the store (AACHttpRequest), each record aggregating the requests of one method and status code: among
-# them the GET with which the app reads its key-values, made by the managed identity of the web app (ClientObjectId)
-query_workspace \
-	"Requests to the [$APP_CONFIG_NAME] App Configuration store (AACHttpRequest)" \
-	"AACHttpRequest | project TimeGenerated, Method, StatusCode, HitCount, ClientObjectId, RequestURI | order by TimeGenerated desc | take 10" \
-	"[].{Time:TimeGenerated,Method:Method,Status:StatusCode,Hits:HitCount,Caller:ClientObjectId,Uri:RequestURI}"
-
-# Azure can drop for good the records of a new diagnostic setting's first minutes, among them the secret reads of
-# the web app's start, so the web app is restarted and called again: it reads its secrets anew
-echo -e "\nRestarting the [$WEB_APP_NAME] web app, so that it reads its two secrets again..."
+# The web app reads its key-values from the store and its two secrets from the key vault only when it starts, and Azure
+# can drop for good the records of a new diagnostic setting's first minutes, among them those reads, so the web app is
+# restarted before the two queries that look for them: it reads its key-values and secrets anew
+echo -e "\nRestarting the [$WEB_APP_NAME] web app, so that it reads its key-values and its two secrets again..."
 az webapp restart \
 	--name "$WEB_APP_NAME" \
 	--resource-group "$RESOURCE_GROUP_NAME" \
@@ -419,6 +413,13 @@ else
 	EXIT_CODE=1
 fi
 wait_for_web_app "https://$WEB_APP_HOST_NAME/"
+
+# The requests to the store (AACHttpRequest), each record aggregating the requests of one method and status code: among
+# them the GET with which the app reads its key-values, made by the managed identity of the web app (ClientObjectId)
+query_workspace \
+	"Requests to the [$APP_CONFIG_NAME] App Configuration store (AACHttpRequest)" \
+	"AACHttpRequest | project TimeGenerated, Method, StatusCode, HitCount, ClientObjectId, RequestURI | order by TimeGenerated desc | take 10" \
+	"[].{Time:TimeGenerated,Method:Method,Status:StatusCode,Hits:HitCount,Caller:ClientObjectId,Uri:RequestURI}"
 
 # The reads of the pg-user and pg-password secrets that resolved the two Key Vault references (AZKVAuditLogs)
 query_workspace \

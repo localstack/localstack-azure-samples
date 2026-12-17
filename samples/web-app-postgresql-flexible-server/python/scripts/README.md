@@ -32,7 +32,7 @@ brew install localstack/tap/lstk   # or: npm install -g @localstack/lstk
 9. [Azure Private DNS Zone](https://learn.microsoft.com/azure/dns/private-dns-privatednszone) `privatelink.postgres.database.azure.com`, linked to the VNet.
 10. [Azure Private Endpoint](https://learn.microsoft.com/azure/private-link/private-endpoint-overview) targeting the PG server with group `postgresqlServer`, plus the DNS-zone group that auto-registers the A record.
 11. A separate application role (`testuser`) created via `psql`, with the minimum schema privileges on `PlannerDB`.
-12. The `activities` table and three seeded rows (*Go to Paris*, *Go to London*, *Go to Mexico*).
+12. The `activities` table and nine seeded sample activities, such as *Visit the Leaning Tower in Pisa*.
 13. [Azure App Service Plan](https://learn.microsoft.com/en-us/azure/app-service/overview-hosting-plans).
 14. [Azure Web App](https://learn.microsoft.com/en-us/azure/app-service/overview) with regional VNet integration into *app-subnet*, configured with `PG_HOST`, `PG_PORT`, `PG_USER=testuser`, `PG_PASSWORD`, `PG_DATABASE`, `LOGIN_NAME`, `WEBSITES_PORT`. The app setting `APPLICATIONINSIGHTS_CONNECTION_STRING` holds the connection string of the Application Insights resource.
 

@@ -69,6 +69,8 @@ SAMPLES=(
   "samples/container-apps-blob-storage/python|MANAGED_IDENTITY_TYPE=SystemAssigned bash scripts/deploy.sh|MANAGED_IDENTITY_TYPE=SystemAssigned bash scripts/validate.sh"
   "samples/container-apps-blob-storage/python|MANAGED_IDENTITY_TYPE=UserAssigned bash scripts/deploy.sh|MANAGED_IDENTITY_TYPE=UserAssigned bash scripts/validate.sh"
   "samples/url-shortener/python|bash scripts/deploy.sh|bash scripts/validate.sh && bash scripts/call-web-app.sh && bash scripts/query-telemetry.sh && bash scripts/query-logs-and-metrics.sh"
+  "samples/virtual-machines-private-link/nodejs|FRONTEND_TYPE=ApplicationGateway bash scripts/deploy.sh|FRONTEND_TYPE=ApplicationGateway bash scripts/validate.sh && bash scripts/call-app.sh && NO_WAIT=1 bash scripts/cleanup.sh"
+  "samples/virtual-machines-private-link/nodejs|FRONTEND_TYPE=LoadBalancer bash scripts/deploy.sh|FRONTEND_TYPE=LoadBalancer bash scripts/validate.sh && bash scripts/call-app.sh && NO_WAIT=1 bash scripts/cleanup.sh"
 )
 
 # 1a. Define Terraform Samples
@@ -109,6 +111,8 @@ TERRAFORM_SAMPLES=(
   "samples/container-apps-blob-storage/python/terraform|MANAGED_IDENTITY_TYPE=SystemAssigned bash deploy.sh"
   "samples/container-apps-blob-storage/python/terraform|MANAGED_IDENTITY_TYPE=UserAssigned bash deploy.sh"
   "samples/url-shortener/python/terraform|bash deploy.sh|bash ../scripts/validate.sh && bash ../scripts/query-telemetry.sh && bash ../scripts/query-logs-and-metrics.sh"
+  "samples/virtual-machines-private-link/nodejs/terraform|FRONTEND_TYPE=ApplicationGateway bash deploy.sh|FRONTEND_TYPE=ApplicationGateway bash ../scripts/validate.sh && bash ../scripts/call-app.sh && NO_WAIT=1 bash ../scripts/cleanup.sh"
+  "samples/virtual-machines-private-link/nodejs/terraform|FRONTEND_TYPE=LoadBalancer bash deploy.sh|FRONTEND_TYPE=LoadBalancer bash ../scripts/validate.sh && bash ../scripts/call-app.sh && NO_WAIT=1 bash ../scripts/cleanup.sh"
 )
 
 # 1b. Define Bicep Samples
@@ -149,6 +153,8 @@ BICEP_SAMPLES=(
   "samples/container-apps-blob-storage/python/bicep|MANAGED_IDENTITY_TYPE=SystemAssigned bash deploy.sh"
   "samples/container-apps-blob-storage/python/bicep|MANAGED_IDENTITY_TYPE=UserAssigned bash deploy.sh"
   "samples/url-shortener/python/bicep|bash deploy.sh|bash ../scripts/validate.sh && bash ../scripts/query-telemetry.sh && bash ../scripts/query-logs-and-metrics.sh"
+  "samples/virtual-machines-private-link/nodejs/bicep|FRONTEND_TYPE=ApplicationGateway bash deploy.sh|FRONTEND_TYPE=ApplicationGateway bash ../scripts/validate.sh && bash ../scripts/call-app.sh && NO_WAIT=1 bash ../scripts/cleanup.sh"
+  "samples/virtual-machines-private-link/nodejs/bicep|FRONTEND_TYPE=LoadBalancer bash deploy.sh|FRONTEND_TYPE=LoadBalancer bash ../scripts/validate.sh && bash ../scripts/call-app.sh && NO_WAIT=1 bash ../scripts/cleanup.sh"
 )
 
 # Combine script-based, Terraform, and Bicep samples into one array
@@ -207,11 +213,12 @@ ARM64_SAMPLE_DIRS=(
 
 # Fail loudly if an entry no longer matches a registered sample: a rename would otherwise
 # silently drop that sample's arm64 coverage while CI stays green.
-# The registered folders go to grep -q as a here-string, not a pipe: under pipefail the writers die of SIGPIPE
-# once grep -q has its match early in a long list, and the match reads as a failure (as in build-matrix.sh).
-_registered_dirs=$(printf '%s\n' "${ALL_SAMPLES[@]}" | cut -d'|' -f1 | sed -E 's#/(terraform|bicep)$##')
+# The directories are read into a variable first: with grep -q at the end of the pipeline, grep exits at its first
+# match while sed may still be writing, and under pipefail sed's broken pipe turned a match into a failure (seen in
+# CI once the registry held 105 entries).
+_registered_sample_dirs=$(printf '%s\n' "${ALL_SAMPLES[@]}" | cut -d'|' -f1 | sed -E 's#/(terraform|bicep)$##')
 for _arm64_dir in "${ARM64_SAMPLE_DIRS[@]}"; do
-  if ! grep -qxF "$_arm64_dir" <<<"$_registered_dirs"; then
+  if ! grep -qxF "$_arm64_dir" <<< "$_registered_sample_dirs"; then
     echo >&2 "ARM64_SAMPLE_DIRS entry '$_arm64_dir' matches no registered sample - fix the path or remove the entry."
     exit 1
   fi

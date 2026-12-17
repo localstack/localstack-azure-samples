@@ -1,0 +1,73 @@
+#cloud-config
+# The custom data of the two web VMs. cloud-init installs nginx, Node.js and the DNS tools of bind9-dnsutils (dig,
+# nslookup and host) from the Ubuntu archive at the first boot, through the NAT gateway of the backend subnet (the VMs
+# have no public IP address), runs the Node.js app below as a systemd service on 127.0.0.1:3000 and makes nginx its
+# reverse proxy on port 80, which the Application Gateway or the load balancer calls. The files are written after the
+# packages are installed (defer), so the nginx site replaces the one the package ships instead of making its
+# installation ask what to keep.
+package_update: true
+packages:
+  - nginx
+  - nodejs
+  - bind9-dnsutils
+write_files:
+  - path: /opt/hello/server.js
+    permissions: "0644"
+    defer: true
+    content: |
+      // Answers every request with the name of the VM that served it, so a client calling through the
+      // Application Gateway or the load balancer sees the requests spread over the two VMs.
+      const http = require("http");
+      const os = require("os");
+
+      const PORT = 3000;
+
+      http
+        .createServer((request, response) => {
+          const body = {
+            message: `Hello World from host ${os.hostname()}!`,
+            hostname: os.hostname(),
+            path: request.url,
+            time: new Date().toISOString(),
+          };
+          response.writeHead(200, { "Content-Type": "application/json" });
+          response.end(JSON.stringify(body) + "\n");
+        })
+        .listen(PORT, "127.0.0.1", () => console.log(`Listening on 127.0.0.1:${PORT}`));
+  - path: /etc/systemd/system/hello.service
+    permissions: "0644"
+    defer: true
+    content: |
+      [Unit]
+      Description=Hello World Node.js app
+      After=network.target
+
+      [Service]
+      ExecStart=/usr/bin/node /opt/hello/server.js
+      User=www-data
+      Restart=always
+      RestartSec=2
+
+      [Install]
+      WantedBy=multi-user.target
+  - path: /etc/nginx/sites-available/default
+    permissions: "0644"
+    defer: true
+    content: |
+      server {
+          listen 80 default_server;
+          listen [::]:80 default_server;
+          server_name _;
+
+          location / {
+              proxy_pass http://127.0.0.1:3000;
+              proxy_http_version 1.1;
+              proxy_set_header Host $host;
+              proxy_set_header X-Real-IP $remote_addr;
+              proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+          }
+      }
+runcmd:
+  - systemctl daemon-reload
+  - systemctl enable --now hello.service
+  - systemctl restart nginx

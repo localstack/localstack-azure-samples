@@ -76,7 +76,7 @@ The script will:
 1. Ensure the resource group exists.
 2. Validate `main.bicep`.
 3. Deploy the template, passing `pgAdminPassword`, `pgAppUser` and `pgAppPassword`.
-4. Use `psql` (connected via the public endpoint + firewall rule) to create the `testuser` role, the `activities` table, and the three demo rows.
+4. Use `psql` (connected via the public endpoint + firewall rule) to create the `testuser` role, the `activities` table, and the nine sample activities.
 5. Zip the application source under `../src` and deploy it.
 
 ## Verification

@@ -1,0 +1,3 @@
+{
+  "commandToExecute": "mkdir -p /var/www && echo \"Custom Script Extension ran on $(hostname) at $(date -u +%FT%TZ)\" | tee /var/www/cse-demo.txt"
+}

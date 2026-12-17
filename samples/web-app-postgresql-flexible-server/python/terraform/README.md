@@ -44,7 +44,7 @@ The Terraform configuration provisions:
 - `terraform plan -out=tfplan` (passing `pg_admin_password`, `pg_app_user` and `pg_app_password`)
 - `terraform apply -auto-approve tfplan`
 - Reads outputs (`resource_group_name`, `web_app_name`, `postgres_server_name`, `postgres_fqdn`, `postgres_database_name`).
-- Connects to the server as the admin via the public endpoint + firewall rule and creates the `testuser` role, grants schema rights, creates the `activities` table, and seeds three rows.
+- Connects to the server as the admin via the public endpoint + firewall rule and creates the `testuser` role, grants schema rights, creates the `activities` table, and seeds it with nine sample activities.
 - Zips the source under `../src` and deploys via `az webapp deploy`.
 
 ## Variables
