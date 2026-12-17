@@ -304,7 +304,7 @@ The agent reaches Azure Monitor over HTTPS, at the endpoints listed in [Azure Mo
 bash scripts/query-logs-and-metrics.sh
 ```
 
-Set the same `PREFIX` and `SUFFIX` as the deployment. The script writes a demo error event to the syslog of each VM with Run Command (`logger -p user.err -t private-link-demo ...`), so the query of the latest errors has something to show (`SKIP_DEMO_EVENTS=1` skips it), then runs the queries below with `az monitor log-analytics query`, which takes the workspace id (the workspace's `customerId`), and prints each result as a table. On the emulator the records reach the workspace within seconds. On Azure the first ones arrive a few minutes after the agent's installation, and later ones a few minutes after they are written (see [Log data ingestion time in Azure Monitor](https://learn.microsoft.com/en-us/azure/azure-monitor/logs/data-ingestion-time)), so the script retries each query, up to `RETRY_COUNT` times (default 40) every `SLEEP` seconds (default 15), until each VM has sent what the query asks for. It exits non-zero when a query still lacks records after the last attempt. The script needs the `log-analytics` Azure CLI extension and installs it when it is missing.
+Set the same `PREFIX` and `SUFFIX` as the deployment. The script writes a demo error event to the syslog of each VM with Run Command (`logger -p user.err -t private-link-demo ...`), so the query of the latest errors has something to show (`SKIP_DEMO_EVENTS=1` skips it), then runs the queries below with `az monitor log-analytics query`, which takes the workspace id (the workspace's `customerId`), and prints each result as a table. On the emulator the records reach the workspace within seconds. On Azure the first ones arrive a few minutes after the agent's installation, and later ones a few minutes after they are written (see [Log data ingestion time in Azure Monitor](https://learn.microsoft.com/en-us/azure/azure-monitor/logs/data-ingestion-time)), so the script retries each query, up to `RETRY_COUNT` times (default 40) every `SLEEP` seconds (default 15), until the records it reads come from all three VMs; for the latest errors, until the demo events of this run have arrived from all three. It exits non-zero when a query still lacks records after the last attempt. The script needs the `log-analytics` Azure CLI extension and installs it when it is missing.
 
 To run a query yourself, read the workspace id and pass it with the query:
 
@@ -389,6 +389,8 @@ local-web-vm-1-test   info             135
 local-web-vm-1-test   error            2
 local-web-vm-2-test   error            2
 ```
+
+In the Azure run, only the demo event of `psmonag-web-vm-1-test`, the first one written, had reached the workspace when this query ran; the other two show up in the next query, which the script runs once they are there.
 
 `SeverityLevel` holds the full name of the level (`info`, `notice`, `warning`, `error`, `critical`), not the abbreviation syslog uses (`err`, `crit`). The agent collects what a VM logs after the agent starts, so the counts depend on how long it has run and on what the VM did since: on the emulator, `local-web-vm-1-test` was still running cloud-init when its agent started, and `local-web-vm-2-test` had finished and logged nothing but the demo events. On Azure, most events come from the agent's own `MetricsExtension` process and from the Azure Linux agent (`python3`), with a few from the kernel. The emulator's VMs run neither, and their journal holds no kernel messages, so they report fewer.
 
