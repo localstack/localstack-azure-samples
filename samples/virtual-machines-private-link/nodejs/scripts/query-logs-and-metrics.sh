@@ -1,4 +1,5 @@
 #!/bin/bash
+set -uo pipefail
 
 # Usage: query-logs-and-metrics.sh
 #
@@ -26,28 +27,30 @@ RETRY_COUNT="${RETRY_COUNT:-40}"
 SLEEP="${SLEEP:-15}"
 EXIT_CODE=0
 
-# Run a KQL query on the Log Analytics workspace and print the records it returns as a table, retrying while the
-# records are still on their way to the workspace
+# Run a KQL query on the Log Analytics workspace and print the records it returns as a table, retrying until enough
+# VMs have sent the records it reads
 # $1: what the query reads
 # $2: the KQL query
 # $3: the JMESPath projection that names and orders the columns of the table
-# $4: the number of records the query must return
+# $4: the number of VMs whose records must be there
+# $5: the query that lists those VMs (the KQL query followed by "| distinct Computer" when not given)
 query_workspace() {
 	local description=$1
 	local query=$2
 	local columns=$3
-	local minimum_records=$4
-	local records
+	local minimum_vms=$4
+	local readiness_query=${5:-"$query | distinct Computer"}
+	local vms=''
 	local attempt=1
 
 	echo -e "\n$description:\n"
 	while [ $attempt -le "$RETRY_COUNT" ]; do
-		if records=$(az monitor log-analytics query \
+		if vms=$(az monitor log-analytics query \
 			--workspace "$WORKSPACE_ID" \
-			--analytics-query "$query" \
+			--analytics-query "$readiness_query" \
 			--query "length(@)" \
 			--output tsv \
-			--only-show-errors) && [[ "${records//$'\r'/}" -ge $minimum_records ]]; then
+			--only-show-errors) && vms=${vms//$'\r'/} && [[ "$vms" -ge $minimum_vms ]]; then
 			if ! az monitor log-analytics query \
 				--workspace "$WORKSPACE_ID" \
 				--analytics-query "$query" \
@@ -60,13 +63,13 @@ query_workspace() {
 			return 0
 		fi
 		if [ $attempt -lt "$RETRY_COUNT" ]; then
-			echo "Attempt $attempt of $RETRY_COUNT: [${records//$'\r'/}] of the [$minimum_records] records expected so far. Waiting [$SLEEP] seconds before retry..."
+			echo "Attempt $attempt of $RETRY_COUNT: records of [${vms:-0}] of the [$minimum_vms] VMs expected so far. Waiting [$SLEEP] seconds before retry..."
 			sleep "$SLEEP"
 		fi
 		attempt=$((attempt + 1))
 	done
 
-	echo "ERROR: the [$LOG_ANALYTICS_WORKSPACE_NAME] Log Analytics workspace returned [${records//$'\r'/}] of the [$minimum_records] records expected after $RETRY_COUNT attempts."
+	echo "ERROR: the [$LOG_ANALYTICS_WORKSPACE_NAME] Log Analytics workspace had records of [${vms:-0}] of the [$minimum_vms] VMs expected after $RETRY_COUNT attempts."
 	echo "On Azure the first records of a newly installed agent can take several minutes: run the script again later or raise RETRY_COUNT."
 	EXIT_CODE=1
 }
@@ -92,6 +95,9 @@ echo "Querying the [$LOG_ANALYTICS_WORKSPACE_NAME] Log Analytics workspace (work
 
 # A demo error event in the syslog of each VM, with the facility user and the severity err that the data collection
 # rule collects
+# The query of the latest errors waits for this run's demo events, not for those of an earlier run: one minute before
+# now, a margin for the difference between this machine's clock and the VMs'
+DEMO_EVENTS_SINCE=$(date -u -d '-1 minute' +%Y-%m-%dT%H:%M:%SZ 2>/dev/null || date -u -v-1M +%Y-%m-%dT%H:%M:%SZ)
 if [[ "$SKIP_DEMO_EVENTS" != "1" ]]; then
 	for VM_NAME in "${VM_NAMES[@]}"; do
 		echo "Writing a demo error event to the syslog of the [$VM_NAME] virtual machine with Run Command..."
@@ -109,6 +115,13 @@ if [[ "$SKIP_DEMO_EVENTS" != "1" ]]; then
 fi
 
 VM_COUNT=${#VM_NAMES[@]}
+if [[ "$SKIP_DEMO_EVENTS" == "1" ]]; then
+	ERRORS_MINIMUM_VMS=1
+	ERRORS_READINESS_QUERY=''
+else
+	ERRORS_MINIMUM_VMS=$VM_COUNT
+	ERRORS_READINESS_QUERY="Syslog | where TimeGenerated >= datetime($DEMO_EVENTS_SINCE) and ProcessName == \"$DEMO_EVENT_TAG\" | distinct Computer"
+fi
 
 query_workspace "The latest heartbeat of each VM (Heartbeat)" \
 	'Heartbeat
@@ -132,7 +145,8 @@ query_workspace "The latest Syslog errors (Syslog)" \
 | top 10 by TimeGenerated desc
 | project TimeGenerated, Computer, Facility, SeverityLevel, ProcessName, SyslogMessage' \
 	'[].{TimeGenerated:TimeGenerated, Computer:Computer, Facility:Facility, SeverityLevel:SeverityLevel, ProcessName:ProcessName, SyslogMessage:SyslogMessage}' \
-	"$( [[ "$SKIP_DEMO_EVENTS" == "1" ]] && echo 1 || echo "$VM_COUNT" )"
+	"$ERRORS_MINIMUM_VMS" \
+	"$ERRORS_READINESS_QUERY"
 
 query_workspace "CPU time per minute of each VM over the last 5 minutes (Perf, Processor, % Processor Time)" \
 	'Perf
