@@ -69,12 +69,14 @@ public sealed class RedisActivityStore(
 
     public async Task<string> AddAsync(string text, CancellationToken cancellationToken)
     {
+        // The id hashes the same timestamp the activity is stored with, as in the Python sample
+        var timestamp = DateTime.Now.ToString("yyyy-MM-ddTHH:mm:ss.ffffff");
         var document = new ActivityDocument
         {
-            Id = ActivityId.Create(options.Username, text),
+            Id = ActivityId.Create(options.Username, text, timestamp),
             Username = options.Username,
             Activity = text,
-            Timestamp = DateTime.Now.ToString("yyyy-MM-ddTHH:mm:ss.ffffff"),
+            Timestamp = timestamp,
         };
         var database = await GetDatabaseAsync(cancellationToken);
         await database.HashSetAsync(_key, document.Id, JsonSerializer.Serialize(document));
