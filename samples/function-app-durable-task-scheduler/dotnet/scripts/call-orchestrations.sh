@@ -14,6 +14,8 @@ RESOURCE_GROUP_NAME="${RESOURCE_GROUP_NAME:-${PREFIX}-rg}"
 FUNCTION_APP_NAME="${1:-${FUNCTION_APP_NAME:-${PREFIX}-functionapp-${SUFFIX}}}"
 POLL_ATTEMPTS="${POLL_ATTEMPTS:-60}"
 POLL_SLEEP="${POLL_SLEEP:-5}"
+READY_ATTEMPTS="${READY_ATTEMPTS:-60}"
+READY_SLEEP="${READY_SLEEP:-10}"
 RUN_ID="$(date +%s)"
 
 # Retrieve the host name of the function app
@@ -71,6 +73,30 @@ submit_order() {
 	echo "Last answer to the order: $response" >&2
 	return 1
 }
+
+# Wait until the function app reaches the scheduler. On Azure a role assignment made just before, as the Bicep and
+# Terraform deployments do, can take a few minutes to reach the scheduler, and until then every call that reads or
+# writes an orchestration or an entity answers 500. Reading a product's stock changes nothing, so it is safe to repeat
+echo "Waiting for the function app [$FUNCTION_APP_NAME] to reach the scheduler..."
+READY=0
+for ((ATTEMPT = 1; ATTEMPT <= READY_ATTEMPTS; ATTEMPT++)); do
+	STATUS_CODE=$(curl --silent --output /dev/null --write-out "%{http_code}" --max-time 60 "$BASE_URL/inventory/keyboard")
+
+	if [[ $STATUS_CODE == 200 ]]; then
+		READY=1
+		break
+	fi
+
+	echo "Attempt $ATTEMPT of $READY_ATTEMPTS: reading the stock answered HTTP status [$STATUS_CODE]. Waiting [$READY_SLEEP] seconds before retry..."
+	sleep $READY_SLEEP
+done
+
+if [[ $READY == 1 ]]; then
+	echo "The function app [$FUNCTION_APP_NAME] reaches the scheduler"
+else
+	echo "The function app [$FUNCTION_APP_NAME] did not reach the scheduler"
+	exit 1
+fi
 
 # Restock the products
 for PRODUCT in keyboard monitor; do

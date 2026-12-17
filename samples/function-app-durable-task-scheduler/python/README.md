@@ -79,7 +79,7 @@ Then deploy the sample with one of the three methods:
 
 Each method creates the `local-rg` resource group with the storage account, the scheduler `local-scheduler-test` with its task hub `orders`, the App Service plan and the function app `local-functionapp-test`, grants the function app's managed identity the Durable Task Data Contributor role on the scheduler, and deploys the code. The deploy scripts zip `function_app.py`, `host.json` and `requirements.txt` and deploy them with a remote build, which installs `azure-functions` and `azure-functions-durable`. Set `PREFIX` and `SUFFIX` to change the names.
 
-To deploy to Azure instead, run `lstk az stop-interception` and sign in with `az login`. On Azure the role assignment can take a few minutes to reach the scheduler: until it does, the function app's orchestrations wait.
+To deploy to Azure instead, run `lstk az stop-interception` and sign in with `az login`. On Azure a deployment can end before the function app loads the new code, so each deploy script waits until the app lists its functions and restarts it once if it doesn't. The role assignment can also take a few minutes to reach the scheduler, and until it does every call that touches an orchestration or an entity answers HTTP 500.
 
 ## Run the workflow
 
@@ -87,7 +87,7 @@ To deploy to Azure instead, run `lstk az stop-interception` and sign in with `az
 bash scripts/call-orchestrations.sh
 ```
 
-The script restocks two products, submits a small order that completes at once, submits a large order, approves it when it waits for its approval, and reads the stock the inventory entities hold:
+The script waits until reading a product's stock succeeds, which on Azure covers the role assignment's delay, then restocks two products, submits a small order that completes at once, submits a large order, approves it when it waits for its approval, and reads the stock the inventory entities hold:
 
 ```text
 Small order [order-small-1797535251] fulfilled: {"orderId":"small-1797535251","status":"completed","total":40,"receipt":"receipt-small-1797535251"}
