@@ -310,8 +310,9 @@ for WEB_VM_NAME in "${WEB_VM_NAMES[@]}"; do
 done
 
 # The Custom Script Extension (version 2) on each web VM, for demonstration only. The command goes in the protected
-# settings, as Microsoft Learn recommends. Set when missing or not succeeded, so a rerun does not run it again after
-# it succeeded, and retries it after it failed.
+# settings, as Microsoft Learn recommends. A rerun leaves an extension that succeeded alone. The extension runs its
+# command once per configuration, so one in any other state is removed and set again, as Microsoft Learn's "Rerun a VM
+# extension" describes.
 for WEB_VM_NAME in "${WEB_VM_NAMES[@]}"; do
 	echo "Checking if the [$CUSTOM_SCRIPT_EXTENSION_NAME] extension succeeded on the [$WEB_VM_NAME] virtual machine..."
 	CUSTOM_SCRIPT_STATE=$(az vm extension show \
@@ -322,6 +323,15 @@ for WEB_VM_NAME in "${WEB_VM_NAMES[@]}"; do
 		--output tsv \
 		--only-show-errors 2>/dev/null | tr -d '\r' || true)
 	if [[ "$CUSTOM_SCRIPT_STATE" != "Succeeded" ]]; then
+		if [[ -n "$CUSTOM_SCRIPT_STATE" ]]; then
+			echo "Removing the [$CUSTOM_SCRIPT_EXTENSION_NAME] extension in the [$CUSTOM_SCRIPT_STATE] state from the [$WEB_VM_NAME] virtual machine..."
+			az vm extension delete \
+				--name "$CUSTOM_SCRIPT_EXTENSION_NAME" \
+				--vm-name "$WEB_VM_NAME" \
+				--resource-group "$RESOURCE_GROUP_NAME" \
+				--only-show-errors \
+				--output none
+		fi
 		echo "Setting the [$CUSTOM_SCRIPT_EXTENSION_NAME] extension on the [$WEB_VM_NAME] virtual machine..."
 		az vm extension set \
 			--name "$CUSTOM_SCRIPT_TYPE" \

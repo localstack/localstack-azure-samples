@@ -216,7 +216,7 @@ Custom Script Extension ran on local-web-vm-1-test at 2026-12-16T18:13:15Z
 [stderr]
 ```
 
-On a second run, the Azure CLI scripts leave an extension that already succeeded alone. To make the extension run the command again, give it a new value of its optional `timestamp` setting, which exists for that purpose.
+On a second run, the Azure CLI scripts leave an extension that already succeeded alone, and remove and set again one in any other state. To make the extension run the command again, give it a new value of its optional `timestamp` setting, which exists for that purpose.
 
 ## Testing
 
