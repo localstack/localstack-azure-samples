@@ -22,3 +22,13 @@ output "bastion_name" {
   description = "The name of the bastion host that reaches the client VM."
   value       = azurerm_bastion_host.example.name
 }
+
+output "log_analytics_workspace_name" {
+  description = "The name of the Log Analytics workspace that receives the VMs' monitoring data."
+  value       = azurerm_log_analytics_workspace.example.name
+}
+
+output "log_analytics_workspace_customer_id" {
+  description = "The workspace id (customer id) of the Log Analytics workspace, which az monitor log-analytics query takes."
+  value       = azurerm_log_analytics_workspace.example.workspace_id
+}

@@ -1,0 +1,46 @@
+{
+  "syslog": [
+    {
+      "name": "syslog",
+      "streams": [
+        "Microsoft-Syslog"
+      ],
+      "facilityNames": [
+        "auth",
+        "authpriv",
+        "cron",
+        "daemon",
+        "kern",
+        "syslog",
+        "user"
+      ],
+      "logLevels": [
+        "Info",
+        "Notice",
+        "Warning",
+        "Error",
+        "Critical",
+        "Alert",
+        "Emergency"
+      ]
+    }
+  ],
+  "performanceCounters": [
+    {
+      "name": "performanceCounters",
+      "streams": [
+        "Microsoft-Perf"
+      ],
+      "samplingFrequencyInSeconds": 60,
+      "counterSpecifiers": [
+        "Processor(*)\\% Processor Time",
+        "Memory(*)\\Available MBytes Memory",
+        "Memory(*)\\% Used Memory",
+        "Logical Disk(*)\\% Free Space",
+        "Logical Disk(*)\\Free Megabytes",
+        "Network(*)\\Total Bytes Received",
+        "Network(*)\\Total Bytes Transmitted"
+      ]
+    }
+  ]
+}

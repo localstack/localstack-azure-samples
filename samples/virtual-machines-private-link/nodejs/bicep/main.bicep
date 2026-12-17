@@ -65,6 +65,45 @@ module natGateway 'modules/nat-gateway.bicep' = {
   }
 }
 
+// The NAT gateway of the consumer's default subnet: the client VM has no other way out, and its Azure Monitor Agent needs
+// one to reach Azure Monitor. A NAT gateway serves the subnets of a single virtual network, so each network has its own.
+module clientNatGateway 'modules/nat-gateway.bicep' = {
+  params: {
+    name: '${prefix}-client-nat-gateway-${suffix}'
+    publicIpAddressName: '${prefix}-client-nat-gateway-pip-${suffix}'
+    location: location
+    tags: tags
+  }
+}
+
+// Monitoring: the Log Analytics workspace, the user-assigned managed identity the Azure Monitor Agent signs in with, and
+// the data collection rule for Linux, whose data sources src/monitoring/data-sources.json holds for the three methods
+module logAnalyticsWorkspace 'modules/log-analytics-workspace.bicep' = {
+  params: {
+    name: '${prefix}-log-analytics-${suffix}'
+    location: location
+    tags: tags
+  }
+}
+
+module monitorAgentIdentity 'modules/managed-identity.bicep' = {
+  params: {
+    name: '${prefix}-monitor-agent-identity-${suffix}'
+    location: location
+    tags: tags
+  }
+}
+
+module dataCollectionRule 'modules/data-collection-rule.bicep' = {
+  params: {
+    name: '${prefix}-vm-dcr-${suffix}'
+    location: location
+    dataSources: loadJsonContent('../src/monitoring/data-sources.json')
+    workspaceId: logAnalyticsWorkspace.outputs.id
+    tags: tags
+  }
+}
+
 // The provider's network: the web VMs (and the load balancer's frontend) in the backend subnet, which sends its outbound
 // traffic through the NAT gateway; the Application Gateway's own subnet; the subnet of the private link NAT addresses
 module serverVirtualNetwork 'modules/virtual-network.bicep' = {
@@ -109,6 +148,7 @@ module clientVirtualNetwork 'modules/virtual-network.bicep' = {
       {
         name: clientSubnetName
         addressPrefix: '10.22.0.0/24'
+        natGatewayId: clientNatGateway.outputs.id
       }
       {
         name: bastionSubnetName
@@ -149,6 +189,8 @@ module webVirtualMachines 'modules/virtual-machine.bicep' = [
       customData: loadFileAsBase64('../src/server/cloud-init.yaml')
       // For demonstration only: cloud-init already configures the web VMs
       customScriptProtectedSettings: loadJsonContent('../src/server/custom-script-settings.json')
+      monitorAgentIdentityId: monitorAgentIdentity.outputs.id
+      dataCollectionRuleId: dataCollectionRule.outputs.id
       loadBalancerBackendPoolIds: isApplicationGateway
         ? []
         : [
@@ -168,6 +210,8 @@ module clientVirtualMachine 'modules/virtual-machine.bicep' = {
     adminUsername: adminUsername
     sshPublicKey: sshPublicKey
     customData: loadFileAsBase64('../src/client/cloud-init.yaml')
+    monitorAgentIdentityId: monitorAgentIdentity.outputs.id
+    dataCollectionRuleId: dataCollectionRule.outputs.id
     tags: tags
   }
 }
@@ -232,3 +276,9 @@ output bastionName string = bastionHost.outputs.name
 
 @description('The resource id of the client VM.')
 output clientVmId string = clientVirtualMachine.outputs.id
+
+@description('The name of the Log Analytics workspace that receives the VMs\' monitoring data.')
+output logAnalyticsWorkspaceName string = logAnalyticsWorkspace.outputs.name
+
+@description('The workspace id (customer id) of the Log Analytics workspace, which az monitor log-analytics query takes.')
+output logAnalyticsWorkspaceCustomerId string = logAnalyticsWorkspace.outputs.customerId

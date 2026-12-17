@@ -5,7 +5,7 @@ This sample publishes a web application that runs on two Linux virtual machines 
 - `ApplicationGateway` (the default): an [Azure Application Gateway](https://learn.microsoft.com/en-us/azure/application-gateway/overview) (WAF_v2) with a [Web Application Firewall policy](https://learn.microsoft.com/en-us/azure/web-application-firewall/ag/policy-overview) in front of the VMs, published through its [private link configuration](https://learn.microsoft.com/en-us/azure/application-gateway/private-link).
 - `LoadBalancer`: a Standard [internal load balancer](https://learn.microsoft.com/en-us/azure/load-balancer/load-balancer-overview) in front of the same VMs, published through a [Private Link service](https://learn.microsoft.com/en-us/azure/private-link/private-link-service-overview).
 
-The consumer reaches the application from a client VM, which it reaches in turn through [Azure Bastion](https://learn.microsoft.com/en-us/azure/bastion/bastion-overview). The same scripts, Bicep template and Terraform configuration deploy to real Azure and to the LocalStack for Azure emulator.
+The consumer reaches the application from a client VM, which it reaches in turn through [Azure Bastion](https://learn.microsoft.com/en-us/azure/bastion/bastion-overview). The [Azure Monitor Agent](https://learn.microsoft.com/en-us/azure/azure-monitor/agents/azure-monitor-agent-overview) on the three VMs sends their Syslog events, performance counters and heartbeats to a [Log Analytics workspace](https://learn.microsoft.com/en-us/azure/azure-monitor/logs/log-analytics-workspace-overview), where you query them with KQL. The same scripts, Bicep template and Terraform configuration deploy to real Azure and to the LocalStack for Azure emulator.
 
 ## Architecture
 
@@ -16,14 +16,19 @@ The solution is composed of the following Azure resources:
    - `BackendSubnet` (`10.21.1.0/24`): the two web VMs and, in the `LoadBalancer` variant, the load balancer's frontend. A [network security group](https://learn.microsoft.com/en-us/azure/virtual-network/network-security-groups-overview) lets HTTP in from the virtual network, and a [NAT gateway](https://learn.microsoft.com/en-us/azure/nat-gateway/nat-overview) with a Standard static public IP address carries the VMs' outbound traffic, since they have no public IP address of their own.
    - `AppGatewaySubnet` (`10.21.0.0/24`, `ApplicationGateway` variant only): the Application Gateway's own subnet.
    - `PrivateLinkSubnet` (`10.21.2.0/24`): the NAT addresses of the private link configuration or of the Private Link service. Its [private link service network policies are disabled](https://learn.microsoft.com/en-us/azure/private-link/disable-private-link-service-network-policy), as both require, and Microsoft Learn asks for a subnet [dedicated to the private link configuration](https://learn.microsoft.com/en-us/azure/application-gateway/private-link-configure#subnet-considerations-for-private-link-configuration).
-3. Two web [virtual machines](https://learn.microsoft.com/en-us/azure/virtual-machines/linux/overview) (Ubuntu 24.04, `Standard_B1s`, no public IP address). At their first boot, [cloud-init](https://learn.microsoft.com/en-us/azure/virtual-machines/linux/using-cloud-init) runs the [`src/server/cloud-init.yaml`](./src/server/cloud-init.yaml) custom data: it installs nginx, Node.js and the DNS tools of `bind9-dnsutils` (`dig`, `nslookup` and `host`), runs a small Node.js app on `127.0.0.1:3000` that answers every request with the VM's host name, and makes nginx its reverse proxy on port 80. Each web VM also carries the [Custom Script Extension](https://learn.microsoft.com/en-us/azure/virtual-machines/extensions/custom-script-linux), for demonstration only (see [Custom Script Extension](#custom-script-extension)).
+3. Two web [virtual machines](https://learn.microsoft.com/en-us/azure/virtual-machines/linux/overview) (Ubuntu 24.04, `Standard_B1s`, no public IP address). At their first boot, [cloud-init](https://learn.microsoft.com/en-us/azure/virtual-machines/linux/using-cloud-init) runs the [`src/server/cloud-init.yaml`](./src/server/cloud-init.yaml) custom data: it installs nginx, Node.js and the DNS tools of `bind9-dnsutils` (`dig`, `nslookup` and `host`), runs a small Node.js app on `127.0.0.1:3000` that answers every request with the VM's host name, and makes nginx its reverse proxy on port 80. Each web VM also carries the [Custom Script Extension](https://learn.microsoft.com/en-us/azure/virtual-machines/extensions/custom-script-linux), for demonstration only (see [Custom Script Extension](#custom-script-extension)). Like the client VM, both have the Azure Monitor Agent and its managed identity (see [Monitoring](#monitoring)).
 4. The frontend of the variant:
    - `ApplicationGateway`: a WAF_v2 Application Gateway with a WAF policy in prevention mode (Microsoft default rule set 2.1). Its backend pool lists the private IP addresses of the two VMs, an HTTP health probe checks them, and its private link configuration hangs on the gateway's frontend IP configuration (`appGatewayFrontendIP`). A v2 gateway outside a network-isolated deployment needs a public frontend; the listener on it serves the private endpoint too.
    - `LoadBalancer`: a Standard internal load balancer whose frontend takes a private address of the backend subnet, with an HTTP health probe, a rule for TCP port 80, and the VMs' network interfaces in its backend pool. A Private Link service sits on its frontend.
 5. The consumer's virtual network (`10.22.0.0/16`), not peered with the provider's:
-   - `DefaultSubnet` (`10.22.0.0/24`): the client VM, whose [`src/client/cloud-init.yaml`](./src/client/cloud-init.yaml) custom data makes sure `dig`, `nslookup` and `host` are installed (Azure's Ubuntu image already has them), and a [private endpoint](https://learn.microsoft.com/en-us/azure/private-link/private-endpoint-overview) to the Application Gateway (group id `appGatewayFrontendIP`) or to the Private Link service. The deploying identity can approve connections to the gateway or the Private Link service, so the connection is approved at once.
+   - `DefaultSubnet` (`10.22.0.0/24`): the client VM, whose [`src/client/cloud-init.yaml`](./src/client/cloud-init.yaml) custom data makes sure `dig`, `nslookup` and `host` are installed (Azure's Ubuntu image already has them), and a [private endpoint](https://learn.microsoft.com/en-us/azure/private-link/private-endpoint-overview) to the Application Gateway (group id `appGatewayFrontendIP`) or to the Private Link service. The deploying identity can approve connections to the gateway or the Private Link service, so the connection is approved at once. A NAT gateway of its own, with a Standard static public IP address, carries the client VM's outbound traffic, which the Azure Monitor Agent needs to reach Azure Monitor: the client VM has no public IP address, and a NAT gateway serves the subnets of one virtual network only.
    - `AzureBastionSubnet` (`10.22.1.0/26`): Azure Bastion (Standard, with native client support), which opens SSH sessions to the client VM.
 6. A [private DNS zone](https://learn.microsoft.com/en-us/azure/dns/private-dns-overview) `<prefix>.internal`, linked to the consumer's network, whose `app` A record holds the private endpoint's address. Azure creates no DNS record for a private endpoint to an Application Gateway or a Private Link service, so the deployment writes it.
+7. Monitoring (see [Monitoring](#monitoring)):
+   - A [Log Analytics workspace](https://learn.microsoft.com/en-us/azure/azure-monitor/logs/log-analytics-workspace-overview) (pay-as-you-go `PerGB2018` pricing tier, 30 days of retention), which receives the VMs' data.
+   - A [user-assigned managed identity](https://learn.microsoft.com/en-us/entra/identity/managed-identities-azure-resources/overview), assigned to the three VMs, which the Azure Monitor Agent signs in with.
+   - A [data collection rule](https://learn.microsoft.com/en-us/azure/azure-monitor/data-collection/data-collection-rule-overview) for Linux, which collects Syslog events and performance counters and sends them to the workspace, and one [association](https://learn.microsoft.com/en-us/azure/azure-monitor/data-collection/data-collection-rule-associations) of it with each VM.
+   - The [Azure Monitor Agent](https://learn.microsoft.com/en-us/azure/azure-monitor/agents/azure-monitor-agent-overview) VM extension (`AzureMonitorLinuxAgent`) on each VM.
 
 ```mermaid
 %%{init: {"flowchart": {"nodeSpacing": 40, "rankSpacing": 60}}}%%
@@ -36,6 +41,7 @@ flowchart LR
         client["Client VM"]
         pe["Private endpoint"]
         dns[("Private DNS zone<br/>app.&lt;prefix&gt;.internal")]
+        clientnat["NAT gateway<br/>Standard static public IP"]
     end
 
     subgraph provider["Provider virtual network 10.21.0.0/16"]
@@ -49,6 +55,14 @@ flowchart LR
         nat["NAT gateway<br/>Standard static public IP"]
     end
 
+    subgraph monitoring["Monitoring"]
+        direction TB
+        ama[["Azure Monitor Agent<br/>AzureMonitorLinuxAgent extension<br/>on each of the three VMs"]]
+        identity["User-assigned<br/>managed identity"]
+        dcr["Data collection rule (Linux)<br/>Syslog + performance counters,<br/>associated with each VM"]
+        law[("Log Analytics workspace<br/>PerGB2018")]
+    end
+
     internet((Internet))
 
     operator -->|"az network bastion ssh<br/>or the portal's Bastion page"| bastion
@@ -60,12 +74,20 @@ flowchart LR
     front --> vm2
     cse -. "runs on each web VM:<br/>writes /var/www/cse-demo.txt" .-> vm1
     cse -.-> vm2
-    backend -->|"outbound: apt packages"| nat
+    backend -->|"outbound"| nat
+    client -->|"outbound"| clientnat
     nat --> internet
+    clientnat --> internet
+    ama -. "runs on" .-> client
+    ama -. "runs on" .-> backend
+    identity -. "assigned to the VMs;<br/>the agent signs in with it" .-> ama
+    dcr -. "tells the agent<br/>what to collect" .-> ama
+    ama ==>|"Syslog, Perf, Heartbeat<br/>through the NAT gateways"| law
 
     style consumer fill:#ffffff,stroke:#999999,color:#333333
     style provider fill:#ffffff,stroke:#999999,color:#333333
     style backend fill:#ffffff,stroke:#bbbbbb,color:#333333
+    style monitoring fill:#ffffff,stroke:#999999,color:#333333
     style cse fill:#f5f5f5,stroke:#999999,stroke-dasharray: 4 3,color:#333333
 ```
 
@@ -74,12 +96,12 @@ The life of a request: an operator opens an SSH session to the client VM through
 ## Prerequisites
 
 - [Docker](https://docs.docker.com/get-docker/)
-- [Azure CLI](https://learn.microsoft.com/en-us/cli/azure/install-azure-cli), with the `bastion` and `ssh` extensions (`scripts/deploy.sh` and `scripts/validate.sh` install `bastion`, and `scripts/call-app.sh` installs both, when they are missing)
+- [Azure CLI](https://learn.microsoft.com/en-us/cli/azure/install-azure-cli), with the `bastion`, `ssh`, `monitor-control-service` and `log-analytics` extensions. The scripts install the ones they use when they are missing: `scripts/deploy.sh` and `scripts/validate.sh` install `bastion` and `monitor-control-service`, `scripts/call-app.sh` installs `bastion` and `ssh`, and `scripts/query-logs-and-metrics.sh` installs `log-analytics`.
 - An OpenSSH client with `ssh-keygen`
 - [lstk CLI](https://docs.localstack.cloud/aws/developer-tools/running-localstack/lstk/)
 - [Terraform](https://developer.hashicorp.com/terraform/downloads) (for the Terraform deployment)
 - [Bicep](https://learn.microsoft.com/en-us/azure/azure-resource-manager/bicep/install) (for the Bicep deployment)
-- A LocalStack account with a valid `LOCALSTACK_AUTH_TOKEN` (see the [Auth Token guide](https://docs.localstack.cloud/getting-started/auth-token/))
+- A LocalStack account with a valid `LOCALSTACK_AUTH_TOKEN` (see the [Auth Token guide](https://docs.localstack.cloud/getting-started/auth-token/)), and a LocalStack version that supports the Azure Monitor Agent
 
 ## Setup
 
@@ -218,16 +240,311 @@ Custom Script Extension ran on local-web-vm-1-test at 2026-12-16T18:13:15Z
 
 On a second run, the Azure CLI scripts leave an extension that already succeeded alone, and remove and set again one in any other state. To make the extension run the command again, give it a new value of its optional `timestamp` setting, which exists for that purpose.
 
+## Monitoring
+
+The [Azure Monitor Agent](https://learn.microsoft.com/en-us/azure/azure-monitor/agents/azure-monitor-agent-overview) runs on the three VMs and sends their Syslog events, performance counters and heartbeats to a Log Analytics workspace. A [data collection rule](https://learn.microsoft.com/en-us/azure/azure-monitor/data-collection/data-collection-rule-overview) tells the agent what to collect and where to send it, and an association links the rule to each VM. Every method deploys the same resources:
+
+| Resource | Name | Settings |
+|---|---|---|
+| Log Analytics workspace | `<PREFIX>-log-analytics-<SUFFIX>` | Pricing tier `PerGB2018` (pay-as-you-go), 30 days of retention |
+| User-assigned managed identity | `<PREFIX>-monitor-agent-identity-<SUFFIX>` | Assigned to the three VMs, no role assignment |
+| Data collection rule | `<PREFIX>-vm-dcr-<SUFFIX>` | Kind `Linux`, the data sources of [`src/monitoring/data-sources.json`](./src/monitoring/data-sources.json), one data flow of the `Microsoft-Syslog` and `Microsoft-Perf` streams to the workspace |
+| Data collection rule association | `<PREFIX>-vm-dcr-<SUFFIX>-association`, on each VM | Links the rule to the VM |
+| VM extension | `AzureMonitorLinuxAgent`, on each VM | Publisher `Microsoft.Azure.Monitor`, type `AzureMonitorLinuxAgent`, version `1.0` with automatic minor version upgrades and automatic upgrades, settings that name the managed identity |
+
+- **Resource**: the kind of Azure resource.
+- **Name**: its name, built from `PREFIX` and `SUFFIX` like every other name in the sample.
+- **Settings**: what the sample configures on it.
+
+### The data collection rule
+
+The three methods read the rule's data sources from one file, [`src/monitoring/data-sources.json`](./src/monitoring/data-sources.json):
+
+| Data source | Stream | What it collects |
+|---|---|---|
+| `syslog` | `Microsoft-Syslog` | The facilities `auth`, `authpriv`, `cron`, `daemon`, `kern`, `syslog` and `user`, at the levels `Info` and above (`Info`, `Notice`, `Warning`, `Error`, `Critical`, `Alert`, `Emergency`) |
+| `performanceCounters` | `Microsoft-Perf` | Every 60 seconds: `Processor(*)\% Processor Time`, `Memory(*)\Available MBytes Memory`, `Memory(*)\% Used Memory`, `Logical Disk(*)\% Free Space`, `Logical Disk(*)\Free Megabytes`, `Network(*)\Total Bytes Received` and `Network(*)\Total Bytes Transmitted` |
+
+- **Data source**: the name of the data source in the rule.
+- **Stream**: the stream the data source produces, and with it the workspace table that receives the records: `Microsoft-Syslog` fills the `Syslog` table, `Microsoft-Perf` the `Perf` table.
+- **What it collects**: the Syslog facilities and levels, or the performance counters and their sampling interval. The counter names are the Linux ones listed in [Collect performance counters](https://learn.microsoft.com/en-us/azure/azure-monitor/vm/data-collection-performance); `(*)` takes every instance, such as each CPU and the `total`, or each mount point.
+
+Once a minute the agent also writes a record to the `Heartbeat` table of every workspace its rules send data to; no data source has to ask for it.
+
+The Azure CLI scripts build the rule file from the data sources and pass it to `az monitor data-collection rule create --rule-file`, with `--kind Linux` on the command line, which is where the Azure CLI reads the kind from. The command runs on every deployment, so the rule follows the file. In Bicep, [`bicep/modules/data-collection-rule.bicep`](./bicep/modules/data-collection-rule.bicep) receives the file's content through `loadJsonContent`. In Terraform, `azurerm_monitor_data_collection_rule` in [`terraform/main.tf`](./terraform/main.tf) reads it with `jsondecode(file(...))` and turns each source into a `dynamic` block.
+
+### The Azure Monitor Agent and its identity
+
+The agent signs in with a managed identity to fetch the rules associated with its VM and to send their data, and Microsoft Learn recommends a user-assigned one for easier management at scale ([Azure Monitor Agent requirements](https://learn.microsoft.com/en-us/azure/azure-monitor/agents/azure-monitor-agent-requirements)). The sample gives the three VMs one user-assigned identity and names it in the agent's settings by its resource id (`mi_res_id`), as [Install and manage the Azure Monitor Agent](https://learn.microsoft.com/en-us/azure/azure-monitor/agents/azure-monitor-agent-manage) describes:
+
+```json
+{
+  "authentication": {
+    "managedIdentity": {
+      "identifier-name": "mi_res_id",
+      "identifier-value": "/subscriptions/<subscription-id>/resourceGroups/<PREFIX>-rg/providers/Microsoft.ManagedIdentity/userAssignedIdentities/<PREFIX>-monitor-agent-identity-<SUFFIX>"
+    }
+  }
+}
+```
+
+The identity has no role assignment, and the sample's agents send their data with it on Azure all the same: the association of a rule with a VM is what lets that VM's agent use the rule. The roles on the requirements page, such as Virtual Machine Contributor, are for whoever installs the agent. The extension's version is `1.0`, the form Microsoft Learn's templates use. With automatic minor version upgrades, Azure installs the newest 1.x version the region offers, and automatic upgrades keep it current.
+
+- `scripts/deploy.sh` creates each VM with `az vm create --assign-identity <identity resource id>` (or, for a VM that already exists without it, assigns it with `az vm identity assign`), associates the rule with `az monitor data-collection rule association create`, and installs the agent with `az vm extension set --name AzureMonitorLinuxAgent --publisher Microsoft.Azure.Monitor --version 1.0 --enable-auto-upgrade true --settings <the JSON above>`. On a second run it leaves an association that exists and an agent that succeeded with the same identity alone.
+- In Bicep, [`bicep/modules/virtual-machine.bicep`](./bicep/modules/virtual-machine.bicep) gives the VM the identity, declares the agent as a `Microsoft.Compute/virtualMachines/extensions` resource and the association as a `Microsoft.Insights/dataCollectionRuleAssociations` resource scoped to the VM.
+- In Terraform, each `azurerm_linux_virtual_machine` has an `identity` block, and `azurerm_virtual_machine_extension.monitor_agent` and `azurerm_monitor_data_collection_rule_association.example` iterate over the three VMs.
+
+On the web VMs, Bicep and Terraform install the agent after the Custom Script Extension, so a VM handles one extension operation at a time.
+
+The agent reaches Azure Monitor over HTTPS, at the endpoints listed in [Azure Monitor Agent network configuration](https://learn.microsoft.com/en-us/azure/azure-monitor/agents/azure-monitor-agent-network-configuration). The VMs have no public IP address, so the NAT gateway of each network carries that traffic: the backend subnet's for the web VMs, the consumer's default subnet's for the client VM.
+
+### Query the monitoring data
+
+```bash
+bash scripts/query-logs-and-metrics.sh
+```
+
+Set the same `PREFIX` and `SUFFIX` as the deployment. The script writes a demo error event to the syslog of each VM with Run Command (`logger -p user.err -t private-link-demo ...`), so the query of the latest errors has something to show (`SKIP_DEMO_EVENTS=1` skips it), then runs the queries below with `az monitor log-analytics query`, which takes the workspace id (the workspace's `customerId`), and prints each result as a table. On the emulator the records reach the workspace within seconds. On Azure the first ones arrive a few minutes after the agent's installation, and later ones a few minutes after they are written (see [Log data ingestion time in Azure Monitor](https://learn.microsoft.com/en-us/azure/azure-monitor/logs/data-ingestion-time)), so the script retries each query, up to `RETRY_COUNT` times (default 40) every `SLEEP` seconds (default 15), until each VM has sent what the query asks for. It exits non-zero when a query still lacks records after the last attempt. The script needs the `log-analytics` Azure CLI extension and installs it when it is missing.
+
+To run a query yourself, read the workspace id and pass it with the query:
+
+```bash
+WORKSPACE_ID=$(az monitor log-analytics workspace show \
+  --workspace-name local-log-analytics-test \
+  --resource-group local-rg \
+  --query customerId \
+  --output tsv)
+
+az monitor log-analytics query \
+  --workspace "$WORKSPACE_ID" \
+  --analytics-query 'Heartbeat | summarize arg_max(TimeGenerated, *) by Computer' \
+  --output table
+```
+
+On Azure, the same queries also run in the Azure portal, on the workspace's **Logs** page. The outputs below come from deployments of the Azure CLI scripts, with the default `PREFIX` (`local`) on the emulator and with `PREFIX=psmonag` on Azure, in `westeurope`; values, times and addresses differ on every run.
+
+#### The latest heartbeat of each VM
+
+```kusto
+Heartbeat
+| summarize arg_max(TimeGenerated, *) by Computer
+| project TimeGenerated, Computer, Category, OSType, OSName, OSMajorVersion, Version, ComputerIP
+| order by Computer asc
+```
+
+The agent sends a heartbeat once a minute, so a VM whose latest heartbeat is older than a few minutes has stopped reporting. On Azure:
+
+```text
+TimeGenerated                 Computer                Category             OSType    OSName    OSMajorVersion    Version    ComputerIP
+----------------------------  ----------------------  -------------------  --------  --------  ----------------  ---------  ------------
+2026-12-17T09:15:14.1905416Z  psmonag-client-vm-test  Azure Monitor Agent  Linux     Ubuntu    24                1.46.0     20.71.110.11
+2026-12-17T09:15:20.0469221Z  psmonag-web-vm-1-test   Azure Monitor Agent  Linux     Ubuntu    24                1.46.0     20.229.20.35
+2026-12-17T09:15:11.8184009Z  psmonag-web-vm-2-test   Azure Monitor Agent  Linux     Ubuntu    24                1.46.0     20.229.20.35
+```
+
+On the emulator:
+
+```text
+TimeGenerated                Computer              Category             OSType    OSName    OSMajorVersion    Version    ComputerIP
+---------------------------  --------------------  -------------------  --------  --------  ----------------  ---------  ------------
+2026-12-17T09:52:12.74905Z   local-client-vm-test  Azure Monitor Agent  Linux     Ubuntu    24                1.47.0     10.22.0.4
+2026-12-17T09:52:02.583868Z  local-web-vm-1-test   Azure Monitor Agent  Linux     Ubuntu    24                1.47.0     10.21.1.4
+2026-12-17T09:52:08.357072Z  local-web-vm-2-test   Azure Monitor Agent  Linux     Ubuntu    24                1.47.0     10.21.1.5
+```
+
+On Azure, `ComputerIP` is the address the agent's traffic leaves from: the public IP address of the client VM's NAT gateway, and the one of the backend subnet's NAT gateway, shared by the two web VMs. On the emulator it is the VM's private IP address. `Version` is the agent version Azure installed in the region, 1.46.0 in `westeurope` on the day of the run; the emulator reports 1.47.0.
+
+#### Syslog events by VM and severity
+
+```kusto
+Syslog
+| where TimeGenerated > ago(1h)
+| summarize Events = count() by Computer, SeverityLevel
+| order by Computer asc, Events desc
+```
+
+On Azure:
+
+```text
+Computer                SeverityLevel    Events
+----------------------  ---------------  --------
+psmonag-client-vm-test  info             408
+psmonag-client-vm-test  notice           3
+psmonag-web-vm-1-test   info             577
+psmonag-web-vm-1-test   notice           3
+psmonag-web-vm-1-test   error            1
+psmonag-web-vm-2-test   info             495
+psmonag-web-vm-2-test   notice           3
+psmonag-web-vm-2-test   warning          2
+```
+
+On the emulator:
+
+```text
+Computer              SeverityLevel    Events
+--------------------  ---------------  --------
+local-client-vm-test  info             5
+local-client-vm-test  error            2
+local-web-vm-1-test   info             135
+local-web-vm-1-test   error            2
+local-web-vm-2-test   error            2
+```
+
+`SeverityLevel` holds the full name of the level (`info`, `notice`, `warning`, `error`, `critical`), not the abbreviation syslog uses (`err`, `crit`). The agent collects what a VM logs after the agent starts, so the counts depend on how long it has run and on what the VM did since: on the emulator, `local-web-vm-1-test` was still running cloud-init when its agent started, and `local-web-vm-2-test` had finished and logged nothing but the demo events. On Azure, most events come from the agent's own `MetricsExtension` process and from the Azure Linux agent (`python3`), with a few from the kernel. The emulator's VMs run neither, and their journal holds no kernel messages, so they report fewer.
+
+#### The latest Syslog errors
+
+```kusto
+Syslog
+| where SeverityLevel in ("emergency", "alert", "critical", "error")
+| top 10 by TimeGenerated desc
+| project TimeGenerated, Computer, Facility, SeverityLevel, ProcessName, SyslogMessage
+```
+
+The demo events that `query-logs-and-metrics.sh` writes show up here, with the tag they were written with as `ProcessName`. On Azure:
+
+```text
+TimeGenerated                Computer                Facility    SeverityLevel    ProcessName        SyslogMessage
+---------------------------  ----------------------  ----------  ---------------  -----------------  -------------------------------------------------------------------------------
+2026-12-17T09:15:36.105238Z  psmonag-client-vm-test  user        error            private-link-demo  Demo error event written by query-logs-and-metrics.sh on psmonag-client-vm-test
+2026-12-17T09:15:03.026033Z  psmonag-web-vm-2-test   user        error            private-link-demo  Demo error event written by query-logs-and-metrics.sh on psmonag-web-vm-2-test
+2026-12-17T09:14:30.732031Z  psmonag-web-vm-1-test   user        error            private-link-demo  Demo error event written by query-logs-and-metrics.sh on psmonag-web-vm-1-test
+```
+
+On the emulator, after two runs of the script:
+
+```text
+TimeGenerated                Computer              Facility    SeverityLevel    ProcessName        SyslogMessage
+---------------------------  --------------------  ----------  ---------------  -----------------  -----------------------------------------------------------------------------
+2026-12-17T09:52:24.590147Z  local-client-vm-test  user        error            private-link-demo  Demo error event written by query-logs-and-metrics.sh on local-client-vm-test
+2026-12-17T09:52:20.253965Z  local-web-vm-2-test   user        error            private-link-demo  Demo error event written by query-logs-and-metrics.sh on local-web-vm-2-test
+2026-12-17T09:52:15.986001Z  local-web-vm-1-test   user        error            private-link-demo  Demo error event written by query-logs-and-metrics.sh on local-web-vm-1-test
+2026-12-17T09:50:24.609863Z  local-client-vm-test  user        error            private-link-demo  Demo error event written by query-logs-and-metrics.sh on local-client-vm-test
+...
+```
+
+To write an event yourself, run `logger -p user.err "something failed"` in a session on the client VM (see [Calling the application by hand](#calling-the-application-by-hand)).
+
+#### CPU time per minute of each VM
+
+```kusto
+Perf
+| where TimeGenerated > ago(5m)
+| where ObjectName == "Processor" and CounterName == "% Processor Time" and InstanceName == "total"
+| summarize CpuPercent = round(avg(CounterValue), 2) by Computer, bin(TimeGenerated, 1m)
+| order by Computer asc, TimeGenerated asc
+```
+
+The `total` instance covers every CPU; each CPU has an instance of its own (`cpu0`, and so on). On Azure:
+
+```text
+TimeGenerated         Computer                CpuPercent
+--------------------  ----------------------  ------------
+2026-12-17T09:14:00Z  psmonag-client-vm-test  8.46
+2026-12-17T09:15:00Z  psmonag-client-vm-test  7.94
+2026-12-17T09:16:00Z  psmonag-client-vm-test  11.7
+2026-12-17T09:14:00Z  psmonag-web-vm-1-test   7.56
+2026-12-17T09:15:00Z  psmonag-web-vm-1-test   21.22
+2026-12-17T09:16:00Z  psmonag-web-vm-1-test   8.53
+2026-12-17T09:14:00Z  psmonag-web-vm-2-test   5.72
+2026-12-17T09:15:00Z  psmonag-web-vm-2-test   5.39
+2026-12-17T09:16:00Z  psmonag-web-vm-2-test   12.81
+```
+
+On the emulator:
+
+```text
+TimeGenerated         Computer              CpuPercent
+--------------------  --------------------  ------------
+2026-12-17T09:50:00Z  local-client-vm-test  0.3
+2026-12-17T09:51:00Z  local-client-vm-test  0.86
+2026-12-17T09:52:00Z  local-client-vm-test  0.53
+2026-12-17T09:49:00Z  local-web-vm-1-test   1.94
+2026-12-17T09:50:00Z  local-web-vm-1-test   0.4
+2026-12-17T09:51:00Z  local-web-vm-1-test   0.71
+2026-12-17T09:52:00Z  local-web-vm-1-test   0.76
+2026-12-17T09:50:00Z  local-web-vm-2-test   0.39
+2026-12-17T09:51:00Z  local-web-vm-2-test   0.65
+2026-12-17T09:52:00Z  local-web-vm-2-test   0.66
+```
+
+Both targets sample the counters once a minute, on the minute. The emulator shows the CPU time of the VM's container against the cores of the VM size; the Azure VMs also run the agent itself and the Azure Linux agent, so they are busier.
+
+#### The available memory of each VM
+
+```kusto
+Perf
+| where ObjectName == "Memory" and CounterName == "Available MBytes Memory"
+| summarize arg_max(TimeGenerated, CounterValue) by Computer
+| project TimeGenerated, Computer, AvailableMBytes = round(CounterValue, 0)
+| order by Computer asc
+```
+
+On Azure:
+
+```text
+TimeGenerated         Computer                AvailableMBytes
+--------------------  ----------------------  -----------------
+2026-12-17T09:16:00Z  psmonag-client-vm-test  489
+2026-12-17T09:16:00Z  psmonag-web-vm-1-test   473
+2026-12-17T09:16:00Z  psmonag-web-vm-2-test   471
+```
+
+On the emulator:
+
+```text
+TimeGenerated         Computer              AvailableMBytes
+--------------------  --------------------  -----------------
+2026-12-17T09:52:00Z  local-client-vm-test  949
+2026-12-17T09:52:00Z  local-web-vm-1-test   921
+2026-12-17T09:52:00Z  local-web-vm-2-test   919
+```
+
+A `Standard_B1s` VM has 1 GiB of memory. On the emulator the available memory is that size less what the VM's container uses, which leaves out the kernel and the page cache of a real VM.
+
+#### The free space of each VM's root file system
+
+```kusto
+Perf
+| where ObjectName == "Logical Disk" and CounterName == "% Free Space" and InstanceName == "/"
+| summarize arg_max(TimeGenerated, CounterValue) by Computer
+| project TimeGenerated, Computer, FreeSpacePercent = round(CounterValue, 1)
+| order by Computer asc
+```
+
+The `Logical Disk` instances are the mount points, plus `total`. On Azure:
+
+```text
+TimeGenerated         Computer                FreeSpacePercent
+--------------------  ----------------------  ------------------
+2026-12-17T09:16:00Z  psmonag-client-vm-test  89.5
+2026-12-17T09:16:00Z  psmonag-web-vm-1-test   88
+2026-12-17T09:16:00Z  psmonag-web-vm-2-test   88
+```
+
+On the emulator:
+
+```text
+TimeGenerated         Computer              FreeSpacePercent
+--------------------  --------------------  ------------------
+2026-12-17T09:52:00Z  local-client-vm-test  55.8
+2026-12-17T09:52:00Z  local-web-vm-1-test   55.8
+2026-12-17T09:52:00Z  local-web-vm-2-test   55.8
+```
+
+On the emulator the root file system of every VM is the Docker host's, so the three VMs report the same free space, that of the machine the emulator runs on.
+
 ## Testing
 
 ```bash
 bash scripts/validate.sh
 bash scripts/call-app.sh
+bash scripts/query-logs-and-metrics.sh
 ```
 
-Set the same `PREFIX`, `SUFFIX` and `FRONTEND_TYPE` as the deployment. `validate.sh` checks the resources, whichever method deployed them, and exits non-zero on any mismatch:
+Set the same `PREFIX`, `SUFFIX` and `FRONTEND_TYPE` as the deployment. `query-logs-and-metrics.sh` reads the monitoring data back from the workspace (see [Query the monitoring data](#query-the-monitoring-data)). `validate.sh` checks the resources, whichever method deployed them, and exits non-zero on any mismatch:
 
-1. The backend subnet sends its outbound traffic through the NAT gateway, whose public IP address is Standard and static, and carries the network security group; the private link subnet has its private link service network policies disabled.
+1. The backend subnet sends its outbound traffic through the NAT gateway, whose public IP address is Standard and static, and carries the network security group; the private link subnet has its private link service network policies disabled; the consumer's default subnet sends its outbound traffic through its own NAT gateway.
 2. The two virtual networks are not peered.
 3. The three VMs are running and have no public IP address, their admin user is `azureuser` and password authentication is disabled.
 4. The Custom Script Extension succeeded on each web VM, and the output it reports names that VM.
@@ -235,6 +552,7 @@ Set the same `PREFIX`, `SUFFIX` and `FRONTEND_TYPE` as the deployment. `validate
 6. The private endpoint sits in the consumer's network, targets the gateway or the Private Link service, and its connection is approved.
 7. The private DNS zone is linked to the consumer's network, and its `app` record holds the private endpoint's address.
 8. Azure Bastion is Standard, with tunneling enabled.
+9. The Log Analytics workspace is `PerGB2018` and provisioned; the data collection rule is of kind `Linux`, sends the `Microsoft-Perf` and `Microsoft-Syslog` streams and sends them to the workspace; each VM has the agent's managed identity and the rule's association, and its Azure Monitor Agent succeeded and signs in with that identity.
 
 `call-app.sh` calls the application the way a consumer does. It opens an SSH session to the client VM through Azure Bastion (`az network bastion ssh` with the generated private key), resolves `app.<prefix>.internal` there with `dig` and calls it ten times with `curl`. It retries up to 40 times, 15 seconds apart, until the name resolves to the private endpoint's address and both web VMs have answered: the VMs install their packages at the first boot, and the health probe needs a round to find them healthy.
 
@@ -337,7 +655,9 @@ On Azure, the same flow runs in the [Azure portal](https://portal.azure.com): op
 bash scripts/cleanup.sh
 ```
 
-The script deletes the resource group, waits until it is gone, and removes the SSH key pair; `NO_WAIT=1` only starts the deletion. On Azure, the Application Gateway, Azure Bastion and the NAT gateway are billed by the hour, so delete the resource group as soon as you are done.
+The script deletes the resource group, waits until it is gone, and removes the SSH key pair; `NO_WAIT=1` only starts the deletion. On Azure, the Application Gateway, Azure Bastion and the two NAT gateways are billed by the hour, so delete the resource group as soon as you are done.
+
+On Azure, deleting the resource group puts the Log Analytics workspace in a [soft-delete state](https://learn.microsoft.com/en-us/azure/azure-monitor/logs/delete-workspace) for 14 days (`az monitor log-analytics workspace list-deleted-workspaces` lists it). A deployment with the same `PREFIX`, `SUFFIX` and region within those 14 days recovers the workspace together with the data it held, so the queries also return the records of the earlier deployment.
 
 ## LocalStack notes
 
@@ -348,6 +668,7 @@ The script deletes the resource group, waits until it is gone, and removes the S
 - **The Custom Script Extension** runs `commandToExecute` in the web VM as on Azure, and its instance view reports the command's output in the same format.
 - **The VM image** is a minimized Ubuntu 24.04, without the DNS tools Azure's Ubuntu image ships. The client VM's cloud-init installs them, from the Ubuntu archive, only where they are missing.
 - **DNS**: the client VM resolves the private DNS zone through LocalStack's DNS server, which must be running (it is by default).
+- **The Azure Monitor Agent** extension succeeds as on Azure, but no agent runs inside the VM. While a VM has the extension, an identity the agent can sign in with and an associated data collection rule with a Log Analytics destination, the emulator reads the VM's journal, its container's CPU and memory accounting, `/proc` and file systems, and writes the `Syslog`, `Perf` and `Heartbeat` records the rule asks for to the workspace, within seconds. The records have the same columns as on Azure, with these differences, which [Query the monitoring data](#query-the-monitoring-data) shows: `Heartbeat` reports the VM's private IP address as `ComputerIP` where Azure reports the public IP address its traffic leaves from, and leaves the geolocation columns (`RemoteIPCountry`, `RemoteIPLatitude`, `RemoteIPLongitude`) empty; the journal holds no kernel messages; the memory counters describe the VM size less what the VM's container uses, and the disk counters the Docker host's disk; `Version` is 1.47.0.
 
 ## References
 
@@ -359,4 +680,8 @@ The script deletes the resource group, waits until it is gone, and removes the S
 - [Connect to a VM using Bastion and the native client](https://learn.microsoft.com/en-us/azure/bastion/connect-vm-native-client-linux)
 - [Create an SSH connection to a Linux VM using Azure Bastion](https://learn.microsoft.com/en-us/azure/bastion/bastion-connect-vm-ssh-linux)
 - [Use the Azure Custom Script Extension Version 2 with Linux virtual machines](https://learn.microsoft.com/en-us/azure/virtual-machines/extensions/custom-script-linux)
+- [Azure Monitor Agent overview](https://learn.microsoft.com/en-us/azure/azure-monitor/agents/azure-monitor-agent-overview) and [Install and manage the Azure Monitor Agent](https://learn.microsoft.com/en-us/azure/azure-monitor/agents/azure-monitor-agent-manage)
+- [Data collection rules in Azure Monitor](https://learn.microsoft.com/en-us/azure/azure-monitor/data-collection/data-collection-rule-overview)
+- [Collect Syslog events](https://learn.microsoft.com/en-us/azure/azure-monitor/vm/data-collection-syslog) and [Collect performance counters](https://learn.microsoft.com/en-us/azure/azure-monitor/vm/data-collection-performance) with the Azure Monitor Agent
+- The [Syslog](https://learn.microsoft.com/en-us/azure/azure-monitor/reference/tables/syslog), [Perf](https://learn.microsoft.com/en-us/azure/azure-monitor/reference/tables/perf) and [Heartbeat](https://learn.microsoft.com/en-us/azure/azure-monitor/reference/tables/heartbeat) table references
 - [LocalStack for Azure](https://docs.localstack.cloud/azure/)
