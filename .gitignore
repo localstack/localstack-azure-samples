@@ -227,6 +227,7 @@ cython_debug/
 .terraform.lock.hcl
 *.tfstate
 *.tfstate.backup
+.terraform.tfstate.lock.info
 tfplan
 override.tf
 override.tf.json
