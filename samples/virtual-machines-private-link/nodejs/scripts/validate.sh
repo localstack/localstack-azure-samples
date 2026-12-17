@@ -12,7 +12,9 @@ SERVER_VNET_NAME="${PREFIX}-server-vnet-${SUFFIX}"
 BACKEND_SUBNET_NAME='BackendSubnet'
 PRIVATE_LINK_SUBNET_NAME='PrivateLinkSubnet'
 CLIENT_VNET_NAME="${PREFIX}-client-vnet-${SUFFIX}"
+CLIENT_SUBNET_NAME='DefaultSubnet'
 NAT_GATEWAY_NAME="${PREFIX}-nat-gateway-${SUFFIX}"
+CLIENT_NAT_GATEWAY_NAME="${PREFIX}-client-nat-gateway-${SUFFIX}"
 BACKEND_NSG_NAME="${PREFIX}-backend-nsg-${SUFFIX}"
 WEB_VM_NAMES=("${PREFIX}-web-vm-1-${SUFFIX}" "${PREFIX}-web-vm-2-${SUFFIX}")
 CLIENT_VM_NAME="${PREFIX}-client-vm-${SUFFIX}"
@@ -26,6 +28,10 @@ PRIVATE_DNS_ZONE_NAME="${PREFIX}.internal"
 PRIVATE_DNS_RECORD_NAME='app'
 BASTION_NAME="${PREFIX}-bastion-${SUFFIX}"
 CUSTOM_SCRIPT_EXTENSION_NAME='custom-script'
+LOG_ANALYTICS_WORKSPACE_NAME="${PREFIX}-log-analytics-${SUFFIX}"
+MONITOR_AGENT_IDENTITY_NAME="${PREFIX}-monitor-agent-identity-${SUFFIX}"
+DATA_COLLECTION_RULE_NAME="${PREFIX}-vm-dcr-${SUFFIX}"
+MONITOR_AGENT_EXTENSION_NAME='AzureMonitorLinuxAgent'
 
 if [[ "$FRONTEND_TYPE" != "ApplicationGateway" && "$FRONTEND_TYPE" != "LoadBalancer" ]]; then
 	echo "FRONTEND_TYPE must be ApplicationGateway or LoadBalancer, not [$FRONTEND_TYPE]"
@@ -83,6 +89,13 @@ expect "the network security group of the [$BACKEND_SUBNET_NAME] subnet" "$(lowe
 [[ -n "$NSG_ID" ]] || { echo "FAILED: the [$BACKEND_NSG_NAME] network security group does not exist"; FAILED=1; }
 expect "the private link service network policies of the [$PRIVATE_LINK_SUBNET_NAME] subnet" \
 	"$(read_value az network vnet subnet show --name "$PRIVATE_LINK_SUBNET_NAME" --vnet-name "$SERVER_VNET_NAME" --resource-group "$RESOURCE_GROUP_NAME" --query privateLinkServiceNetworkPolicies)" "Disabled"
+
+# The consumer's default subnet sends the client VM's outbound traffic, the Azure Monitor Agent's uploads, through its
+# own NAT gateway
+CLIENT_NAT_GATEWAY_ID=$(read_value az network nat gateway show --name "$CLIENT_NAT_GATEWAY_NAME" --resource-group "$RESOURCE_GROUP_NAME" --query id)
+[[ -n "$CLIENT_NAT_GATEWAY_ID" ]] || { echo "FAILED: the [$CLIENT_NAT_GATEWAY_NAME] NAT gateway does not exist"; FAILED=1; }
+expect "the NAT gateway of the [$CLIENT_SUBNET_NAME] subnet" \
+	"$(lower "$(read_value az network vnet subnet show --name "$CLIENT_SUBNET_NAME" --vnet-name "$CLIENT_VNET_NAME" --resource-group "$RESOURCE_GROUP_NAME" --query natGateway.id)")" "$(lower "${CLIENT_NAT_GATEWAY_ID:-no NAT gateway}")"
 
 # 2. The two networks are not peered: the private endpoint is the only way from one to the other
 expect "the number of peerings of the [$CLIENT_VNET_NAME] virtual network" \
@@ -175,6 +188,41 @@ expect "the tunneling setting of the [$BASTION_NAME] bastion host" \
 	"$(read_value az network bastion show --name "$BASTION_NAME" --resource-group "$RESOURCE_GROUP_NAME" --query enableTunneling)" "true"
 expect "the provisioning state of the [$BASTION_NAME] bastion host" \
 	"$(read_value az network bastion show --name "$BASTION_NAME" --resource-group "$RESOURCE_GROUP_NAME" --query provisioningState)" "Succeeded"
+
+# az monitor data-collection comes from the monitor-control-service extension, installed here for the same reason
+if ! az extension show --name monitor-control-service --only-show-errors --output none &>/dev/null; then
+	echo "Installing the [monitor-control-service] Azure CLI extension..."
+	az extension add --name monitor-control-service --only-show-errors
+fi
+
+# 9. Monitoring: the Log Analytics workspace, the data collection rule that sends Syslog and performance counters to it,
+# and, on each VM, the agent's managed identity, the rule's association and the Azure Monitor Agent, which succeeded and
+# signs in with that identity
+expect "the SKU of the [$LOG_ANALYTICS_WORKSPACE_NAME] Log Analytics workspace" \
+	"$(read_value az monitor log-analytics workspace show --workspace-name "$LOG_ANALYTICS_WORKSPACE_NAME" --resource-group "$RESOURCE_GROUP_NAME" --query sku.name)" "PerGB2018"
+expect "the provisioning state of the [$LOG_ANALYTICS_WORKSPACE_NAME] Log Analytics workspace" \
+	"$(read_value az monitor log-analytics workspace show --workspace-name "$LOG_ANALYTICS_WORKSPACE_NAME" --resource-group "$RESOURCE_GROUP_NAME" --query provisioningState)" "Succeeded"
+WORKSPACE_ID=$(read_value az monitor log-analytics workspace show --workspace-name "$LOG_ANALYTICS_WORKSPACE_NAME" --resource-group "$RESOURCE_GROUP_NAME" --query id)
+IDENTITY_ID=$(read_value az identity show --name "$MONITOR_AGENT_IDENTITY_NAME" --resource-group "$RESOURCE_GROUP_NAME" --query id)
+[[ -n "$IDENTITY_ID" ]] || { echo "FAILED: the [$MONITOR_AGENT_IDENTITY_NAME] managed identity does not exist"; FAILED=1; }
+DATA_COLLECTION_RULE_ID=$(read_value az monitor data-collection rule show --name "$DATA_COLLECTION_RULE_NAME" --resource-group "$RESOURCE_GROUP_NAME" --query id)
+expect "the kind of the [$DATA_COLLECTION_RULE_NAME] data collection rule" \
+	"$(read_value az monitor data-collection rule show --name "$DATA_COLLECTION_RULE_NAME" --resource-group "$RESOURCE_GROUP_NAME" --query kind)" "Linux"
+expect "the workspace the [$DATA_COLLECTION_RULE_NAME] data collection rule sends its data to" \
+	"$(lower "$(read_value az monitor data-collection rule show --name "$DATA_COLLECTION_RULE_NAME" --resource-group "$RESOURCE_GROUP_NAME" --query "destinations.logAnalytics[0].workspaceResourceId")")" "$(lower "${WORKSPACE_ID:-no workspace}")"
+expect "the streams of the [$DATA_COLLECTION_RULE_NAME] data collection rule" \
+	"$(read_value az monitor data-collection rule show --name "$DATA_COLLECTION_RULE_NAME" --resource-group "$RESOURCE_GROUP_NAME" --query "join(',', sort(dataFlows[].streams[]))")" "Microsoft-Perf,Microsoft-Syslog"
+for VM_NAME in "${WEB_VM_NAMES[@]}" "$CLIENT_VM_NAME"; do
+	VM_ID=$(read_value az vm show --name "$VM_NAME" --resource-group "$RESOURCE_GROUP_NAME" --query id)
+	expect "whether the [$VM_NAME] virtual machine has the [$MONITOR_AGENT_IDENTITY_NAME] managed identity" \
+		"$(lower "$(read_value az vm show --name "$VM_NAME" --resource-group "$RESOURCE_GROUP_NAME" --query 'keys(identity.userAssignedIdentities || `{}`)')" | grep -cxF "$(lower "${IDENTITY_ID:-no identity}")")" "1"
+	expect "the data collection rule associated with the [$VM_NAME] virtual machine" \
+		"$(lower "$(read_value az monitor data-collection rule association list --resource "$VM_ID" --query "[?dataCollectionRuleId != null].dataCollectionRuleId | join(',', @)")")" "$(lower "${DATA_COLLECTION_RULE_ID:-no rule}")"
+	expect "the provisioning state of the [$MONITOR_AGENT_EXTENSION_NAME] extension of the [$VM_NAME] virtual machine" \
+		"$(read_value az vm extension show --name "$MONITOR_AGENT_EXTENSION_NAME" --vm-name "$VM_NAME" --resource-group "$RESOURCE_GROUP_NAME" --query provisioningState)" "Succeeded"
+	expect "the identity the [$MONITOR_AGENT_EXTENSION_NAME] extension of the [$VM_NAME] virtual machine signs in with" \
+		"$(lower "$(read_value az vm extension show --name "$MONITOR_AGENT_EXTENSION_NAME" --vm-name "$VM_NAME" --resource-group "$RESOURCE_GROUP_NAME" --query "settings.authentication.managedIdentity.\"identifier-value\"")")" "$(lower "${IDENTITY_ID:-no identity}")"
+done
 
 if [[ $FAILED -ne 0 ]]; then
 	echo "Validation failed"

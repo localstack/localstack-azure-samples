@@ -13,6 +13,14 @@ locals {
   app_gateway_http_listener    = "appGatewayHttpListener"
   app_gateway_probe            = "http-probe"
   app_gateway_private_link     = "private-link"
+  # The data sources of the data collection rule (Syslog and performance counters), shared with the Azure CLI scripts and
+  # Bicep
+  data_sources = jsondecode(file("${path.module}/../src/monitoring/data-sources.json"))
+  # The VMs the Azure Monitor Agent runs on, by name
+  monitored_vm_ids = merge(
+    { for index, name in local.web_vm_names : name => azurerm_linux_virtual_machine.web[index].id },
+    { (local.client_vm_name) = azurerm_linux_virtual_machine.client.id },
+  )
   vm_image = {
     publisher = "Canonical"
     offer     = "ubuntu-24_04-lts"
@@ -101,6 +109,31 @@ resource "azurerm_subnet_nat_gateway_association" "backend" {
   nat_gateway_id = azurerm_nat_gateway.example.id
 }
 
+# The NAT gateway of the consumer's default subnet: the client VM has no other way out, and its Azure Monitor Agent needs
+# one to reach Azure Monitor. A NAT gateway serves the subnets of a single virtual network, so each network has its own.
+resource "azurerm_public_ip" "client_nat_gateway" {
+  name                = "${var.prefix}-client-nat-gateway-pip-${var.suffix}"
+  location            = azurerm_resource_group.example.location
+  resource_group_name = azurerm_resource_group.example.name
+  sku                 = "Standard"
+  allocation_method   = "Static"
+  tags                = var.tags
+}
+
+resource "azurerm_nat_gateway" "client" {
+  name                    = "${var.prefix}-client-nat-gateway-${var.suffix}"
+  location                = azurerm_resource_group.example.location
+  resource_group_name     = azurerm_resource_group.example.name
+  sku_name                = "Standard"
+  idle_timeout_in_minutes = 4
+  tags                    = var.tags
+}
+
+resource "azurerm_nat_gateway_public_ip_association" "client" {
+  nat_gateway_id       = azurerm_nat_gateway.client.id
+  public_ip_address_id = azurerm_public_ip.client_nat_gateway.id
+}
+
 resource "azurerm_subnet" "private_link" {
   name                                          = "PrivateLinkSubnet"
   resource_group_name                           = azurerm_resource_group.example.name
@@ -134,11 +167,82 @@ resource "azurerm_subnet" "client" {
   address_prefixes     = ["10.22.0.0/24"]
 }
 
+resource "azurerm_subnet_nat_gateway_association" "client" {
+  subnet_id      = azurerm_subnet.client.id
+  nat_gateway_id = azurerm_nat_gateway.client.id
+}
+
 resource "azurerm_subnet" "bastion" {
   name                 = "AzureBastionSubnet"
   resource_group_name  = azurerm_resource_group.example.name
   virtual_network_name = azurerm_virtual_network.client.name
   address_prefixes     = ["10.22.1.0/26"]
+}
+
+# The Log Analytics workspace that receives the VMs' Syslog events, performance counters and heartbeats, billed by the
+# GB ingested
+resource "azurerm_log_analytics_workspace" "example" {
+  name                = "${var.prefix}-log-analytics-${var.suffix}"
+  location            = azurerm_resource_group.example.location
+  resource_group_name = azurerm_resource_group.example.name
+  sku                 = "PerGB2018"
+  retention_in_days   = 30
+  tags                = var.tags
+}
+
+# The user-assigned managed identity of the Azure Monitor Agent. Every VM gets it, and the agent's settings name it, so
+# the agent signs in with it to fetch the data collection rules associated with its VM and to send their data. It needs
+# no role assignment: the association of a rule with the VM is what lets the agent use the rule.
+resource "azurerm_user_assigned_identity" "monitor_agent" {
+  name                = "${var.prefix}-monitor-agent-identity-${var.suffix}"
+  location            = azurerm_resource_group.example.location
+  resource_group_name = azurerm_resource_group.example.name
+  tags                = var.tags
+}
+
+# The data collection rule for Linux: the Syslog events and performance counters of src/monitoring/data-sources.json
+# flow to the workspace as the Microsoft-Syslog and Microsoft-Perf streams
+resource "azurerm_monitor_data_collection_rule" "example" {
+  name                = "${var.prefix}-vm-dcr-${var.suffix}"
+  location            = azurerm_resource_group.example.location
+  resource_group_name = azurerm_resource_group.example.name
+  kind                = "Linux"
+  description         = "Syslog events and performance counters of the sample's Linux VMs"
+  tags                = var.tags
+
+  destinations {
+    log_analytics {
+      name                  = "workspace"
+      workspace_resource_id = azurerm_log_analytics_workspace.example.id
+    }
+  }
+
+  data_flow {
+    streams      = ["Microsoft-Syslog", "Microsoft-Perf"]
+    destinations = ["workspace"]
+  }
+
+  data_sources {
+    dynamic "syslog" {
+      for_each = local.data_sources.syslog
+      content {
+        name           = syslog.value.name
+        streams        = syslog.value.streams
+        facility_names = syslog.value.facilityNames
+        log_levels     = syslog.value.logLevels
+      }
+    }
+
+    dynamic "performance_counter" {
+      for_each = local.data_sources.performanceCounters
+      content {
+        name                          = performance_counter.value.name
+        streams                       = performance_counter.value.streams
+        sampling_frequency_in_seconds = performance_counter.value.samplingFrequencyInSeconds
+        counter_specifiers            = performance_counter.value.counterSpecifiers
+      }
+    }
+  }
 }
 
 # The two web VMs, without a public IP address. Their custom data is the cloud-init file that installs nginx and the
@@ -168,6 +272,11 @@ resource "azurerm_linux_virtual_machine" "web" {
   network_interface_ids = [azurerm_network_interface.web[count.index].id]
   custom_data           = filebase64("${path.module}/../src/server/cloud-init.yaml")
   tags                  = var.tags
+
+  identity {
+    type         = "UserAssigned"
+    identity_ids = [azurerm_user_assigned_identity.monitor_agent.id]
+  }
 
   admin_ssh_key {
     username   = var.admin_username
@@ -234,6 +343,11 @@ resource "azurerm_linux_virtual_machine" "client" {
   custom_data           = filebase64("${path.module}/../src/client/cloud-init.yaml")
   tags                  = var.tags
 
+  identity {
+    type         = "UserAssigned"
+    identity_ids = [azurerm_user_assigned_identity.monitor_agent.id]
+  }
+
   admin_ssh_key {
     username   = var.admin_username
     public_key = var.ssh_public_key
@@ -250,6 +364,47 @@ resource "azurerm_linux_virtual_machine" "client" {
     sku       = local.vm_image.sku
     version   = local.vm_image.version
   }
+
+  depends_on = [
+    azurerm_subnet_nat_gateway_association.client,
+    azurerm_nat_gateway_public_ip_association.client,
+  ]
+}
+
+# The association of the data collection rule with each VM, which tells the VM's Azure Monitor Agent what to collect and
+# where to send it
+resource "azurerm_monitor_data_collection_rule_association" "example" {
+  for_each                = local.monitored_vm_ids
+  name                    = "${azurerm_monitor_data_collection_rule.example.name}-association"
+  target_resource_id      = each.value
+  data_collection_rule_id = azurerm_monitor_data_collection_rule.example.id
+  description             = "Sends the VM's Syslog events and performance counters to the Log Analytics workspace"
+}
+
+# The Azure Monitor Agent on each VM. It signs in with the user-assigned managed identity its settings name (by resource
+# id) and sends what the data collection rules associated with the VM ask for. With automatic minor version upgrades,
+# Azure installs the newest 1.x version the region offers, and automatic upgrades keep it current. On the web VMs it
+# waits for the Custom Script Extension, so a VM handles one extension operation at a time.
+resource "azurerm_virtual_machine_extension" "monitor_agent" {
+  for_each                   = local.monitored_vm_ids
+  name                       = "AzureMonitorLinuxAgent"
+  virtual_machine_id         = each.value
+  publisher                  = "Microsoft.Azure.Monitor"
+  type                       = "AzureMonitorLinuxAgent"
+  type_handler_version       = "1.0"
+  auto_upgrade_minor_version = true
+  automatic_upgrade_enabled  = true
+  tags                       = var.tags
+  settings = jsonencode({
+    authentication = {
+      managedIdentity = {
+        "identifier-name"  = "mi_res_id"
+        "identifier-value" = azurerm_user_assigned_identity.monitor_agent.id
+      }
+    }
+  })
+
+  depends_on = [azurerm_virtual_machine_extension.custom_script]
 }
 
 # Application Gateway variant: a WAF_v2 gateway with a WAF policy in prevention mode, whose backend pool lists the web

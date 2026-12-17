@@ -1,10 +1,9 @@
 #cloud-config
 # The custom data of the client VM: it makes sure the DNS tools of bind9-dnsutils (dig, nslookup and host) are there,
-# so you can see what app.<prefix>.internal resolves to. Azure's Ubuntu 24.04 image already ships them, and the client
-# VM may have no outbound access to the Internet there (its subnet has no NAT gateway, and a subnet the Azure CLI
-# creates is private), so the package is installed from the Ubuntu archive only when dig is missing, as on a minimized
-# Ubuntu image. The installation is retried up to five times, 15 seconds apart: a mirror being synced can fail an index
-# download, and apt-get update then fails while the package itself can still be installed.
+# so you can see what app.<prefix>.internal resolves to. Azure's Ubuntu 24.04 image already ships them, so the package is
+# installed from the Ubuntu archive, through the NAT gateway of the client VM's subnet, only when dig is missing, as on a
+# minimized Ubuntu image. The installation is retried up to five times, 15 seconds apart: a mirror being synced can fail
+# an index download, and apt-get update then fails while the package itself can still be installed.
 runcmd:
   - |
     if ! command -v dig >/dev/null; then

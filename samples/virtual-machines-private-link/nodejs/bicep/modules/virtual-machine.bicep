@@ -22,6 +22,12 @@ param customData string?
 @description('The protected settings of a Custom Script Extension (version 2) to run on the virtual machine, such as its commandToExecute. No extension when empty. Not a secure parameter: the sample\'s command holds no secret.')
 param customScriptProtectedSettings object = {}
 
+@description('The resource id of the user-assigned managed identity the Azure Monitor Agent signs in with. The VM gets it, and the agent\'s settings name it.')
+param monitorAgentIdentityId string
+
+@description('The resource id of the data collection rule associated with the VM, which tells the Azure Monitor Agent what to collect and where to send it.')
+param dataCollectionRuleId string
+
 @description('The resource ids of the load balancer backend pools the network interface joins.')
 param loadBalancerBackendPoolIds string[] = []
 
@@ -56,6 +62,12 @@ resource virtualMachine 'Microsoft.Compute/virtualMachines@2024-07-01' = {
   name: name
   location: location
   tags: tags
+  identity: {
+    type: 'UserAssigned'
+    userAssignedIdentities: {
+      '${monitorAgentIdentityId}': {}
+    }
+  }
   properties: {
     hardwareProfile: {
       vmSize: vmSize
@@ -117,6 +129,45 @@ resource customScriptExtension 'Microsoft.Compute/virtualMachines/extensions@202
     typeHandlerVersion: '2.1'
     autoUpgradeMinorVersion: true
     protectedSettings: customScriptProtectedSettings
+  }
+}
+
+// The Azure Monitor Agent, which signs in with the user-assigned managed identity its settings name (by resource id) and
+// sends what the data collection rules associated with the VM ask for. With automatic minor version upgrades, Azure
+// installs the newest 1.x version the region offers, and automatic upgrades keep it current. It waits for the Custom
+// Script Extension, so the VM handles one extension operation at a time.
+resource monitorAgentExtension 'Microsoft.Compute/virtualMachines/extensions@2024-07-01' = {
+  parent: virtualMachine
+  name: 'AzureMonitorLinuxAgent'
+  location: location
+  tags: tags
+  properties: {
+    publisher: 'Microsoft.Azure.Monitor'
+    type: 'AzureMonitorLinuxAgent'
+    typeHandlerVersion: '1.0'
+    autoUpgradeMinorVersion: true
+    enableAutomaticUpgrade: true
+    settings: {
+      authentication: {
+        managedIdentity: {
+          'identifier-name': 'mi_res_id'
+          'identifier-value': monitorAgentIdentityId
+        }
+      }
+    }
+  }
+  dependsOn: [
+    customScriptExtension
+  ]
+}
+
+// The association of the data collection rule with the VM, an extension resource of the VM
+resource dataCollectionRuleAssociation 'Microsoft.Insights/dataCollectionRuleAssociations@2023-03-11' = {
+  name: '${last(split(dataCollectionRuleId, '/'))}-association'
+  scope: virtualMachine
+  properties: {
+    description: 'Sends the VM\'s Syslog events and performance counters to the Log Analytics workspace'
+    dataCollectionRuleId: dataCollectionRuleId
   }
 }
 

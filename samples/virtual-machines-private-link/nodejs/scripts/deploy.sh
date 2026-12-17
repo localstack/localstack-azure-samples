@@ -28,6 +28,8 @@ BASTION_SUBNET_PREFIX='10.22.1.0/26'
 BACKEND_NSG_NAME="${PREFIX}-backend-nsg-${SUFFIX}"
 NAT_GATEWAY_NAME="${PREFIX}-nat-gateway-${SUFFIX}"
 NAT_GATEWAY_PUBLIC_IP_NAME="${PREFIX}-nat-gateway-pip-${SUFFIX}"
+CLIENT_NAT_GATEWAY_NAME="${PREFIX}-client-nat-gateway-${SUFFIX}"
+CLIENT_NAT_GATEWAY_PUBLIC_IP_NAME="${PREFIX}-client-nat-gateway-pip-${SUFFIX}"
 WEB_VM_NAMES=("${PREFIX}-web-vm-1-${SUFFIX}" "${PREFIX}-web-vm-2-${SUFFIX}")
 CLIENT_VM_NAME="${PREFIX}-client-vm-${SUFFIX}"
 VM_IMAGE='Canonical:ubuntu-24_04-lts:server:latest'
@@ -60,6 +62,20 @@ CUSTOM_SCRIPT_EXTENSION_NAME='custom-script'
 CUSTOM_SCRIPT_TYPE='CustomScript'
 CUSTOM_SCRIPT_PUBLISHER='Microsoft.Azure.Extensions'
 CUSTOM_SCRIPT_VERSION='2.1'
+# Monitoring: the Log Analytics workspace, the user-assigned managed identity the Azure Monitor Agent signs in with, the
+# data collection rule that tells the agent what to collect, and the agent itself on every VM
+LOG_ANALYTICS_WORKSPACE_NAME="${PREFIX}-log-analytics-${SUFFIX}"
+LOG_ANALYTICS_SKU='PerGB2018'
+LOG_ANALYTICS_RETENTION_DAYS=30
+MONITOR_AGENT_IDENTITY_NAME="${PREFIX}-monitor-agent-identity-${SUFFIX}"
+DATA_COLLECTION_RULE_NAME="${PREFIX}-vm-dcr-${SUFFIX}"
+DATA_COLLECTION_RULE_ASSOCIATION_NAME="${DATA_COLLECTION_RULE_NAME}-association"
+MONITOR_AGENT_EXTENSION_NAME='AzureMonitorLinuxAgent'
+MONITOR_AGENT_TYPE='AzureMonitorLinuxAgent'
+MONITOR_AGENT_PUBLISHER='Microsoft.Azure.Monitor'
+# The major version, as Microsoft Learn's templates write it: with automatic minor version upgrades, Azure installs the
+# newest 1.x version the region offers, and automatic upgrades keep it current
+MONITOR_AGENT_VERSION='1.0'
 HTTP_PORT=80
 TAGS=(environment=test iac=az-cli)
 CURRENT_DIR="$(cd "$(dirname "$0")" && pwd)"
@@ -82,6 +98,8 @@ CLIENT_CLOUD_INIT_FILE="$(native_path "$CURRENT_DIR/../src/client/cloud-init.yam
 # The extension's protected settings: a command that writes a marker file and prints its line, which the extension's
 # instance view reports (scripts/validate.sh checks it). Bicep and Terraform read the same file.
 CUSTOM_SCRIPT_SETTINGS_FILE="$(native_path "$CURRENT_DIR/../src/server/custom-script-settings.json")"
+# The data sources of the data collection rule (Syslog and performance counters), which Bicep and Terraform read too
+DATA_SOURCES_FILE="$CURRENT_DIR/../src/monitoring/data-sources.json"
 
 if [[ "$FRONTEND_TYPE" != "ApplicationGateway" && "$FRONTEND_TYPE" != "LoadBalancer" ]]; then
 	echo "FRONTEND_TYPE must be ApplicationGateway or LoadBalancer, not [$FRONTEND_TYPE]"
@@ -91,6 +109,11 @@ fi
 # Succeeds when the az command given (a show) finds the resource, quietly
 resource_exists() {
 	"$@" --only-show-errors --output none &>/dev/null
+}
+
+# Resource ids are case-insensitive, and Azure does not always return them in the case they were written in
+lower() {
+	echo "$1" | tr '[:upper:]' '[:lower:]'
 }
 
 # Get the current subscription
@@ -161,34 +184,47 @@ if ! resource_exists az network nsg rule show --nsg-name "$BACKEND_NSG_NAME" --n
 	echo "[AllowHttpFromVirtualNetwork] security rule successfully created"
 fi
 
-# The NAT gateway of the backend subnet, with a Standard static public IP address: the web VMs have no public IP
-# address, and their outbound traffic (cloud-init's package installation) leaves through it
-echo "Checking if [$NAT_GATEWAY_NAME] NAT gateway exists in the [$RESOURCE_GROUP_NAME] resource group..."
-if ! resource_exists az network nat gateway show --name "$NAT_GATEWAY_NAME" --resource-group "$RESOURCE_GROUP_NAME"; then
-	echo "Creating [$NAT_GATEWAY_PUBLIC_IP_NAME] public IP address..."
-	az network public-ip create \
-		--name "$NAT_GATEWAY_PUBLIC_IP_NAME" \
-		--resource-group "$RESOURCE_GROUP_NAME" \
-		--location "$LOCATION" \
-		--sku Standard \
-		--allocation-method Static \
-		--tags "${TAGS[@]}" \
-		--only-show-errors \
-		--output none
-	echo "Creating [$NAT_GATEWAY_NAME] NAT gateway..."
-	az network nat gateway create \
-		--name "$NAT_GATEWAY_NAME" \
-		--resource-group "$RESOURCE_GROUP_NAME" \
-		--location "$LOCATION" \
-		--public-ip-addresses "$NAT_GATEWAY_PUBLIC_IP_NAME" \
-		--idle-timeout 4 \
-		--tags "${TAGS[@]}" \
-		--only-show-errors \
-		--output none
-	echo "[$NAT_GATEWAY_NAME] NAT gateway successfully created"
-else
-	echo "[$NAT_GATEWAY_NAME] NAT gateway already exists"
-fi
+# A NAT gateway with a Standard static public IP address, for a subnet whose VMs have no public IP address of their own
+# $1: the name of the NAT gateway
+# $2: the name of its public IP address
+create_nat_gateway() {
+	local nat_gateway_name="$1" public_ip_name="$2"
+	echo "Checking if [$nat_gateway_name] NAT gateway exists in the [$RESOURCE_GROUP_NAME] resource group..."
+	if ! resource_exists az network nat gateway show --name "$nat_gateway_name" --resource-group "$RESOURCE_GROUP_NAME"; then
+		echo "Creating [$public_ip_name] public IP address..."
+		az network public-ip create \
+			--name "$public_ip_name" \
+			--resource-group "$RESOURCE_GROUP_NAME" \
+			--location "$LOCATION" \
+			--sku Standard \
+			--allocation-method Static \
+			--tags "${TAGS[@]}" \
+			--only-show-errors \
+			--output none
+		echo "Creating [$nat_gateway_name] NAT gateway..."
+		az network nat gateway create \
+			--name "$nat_gateway_name" \
+			--resource-group "$RESOURCE_GROUP_NAME" \
+			--location "$LOCATION" \
+			--public-ip-addresses "$public_ip_name" \
+			--idle-timeout 4 \
+			--tags "${TAGS[@]}" \
+			--only-show-errors \
+			--output none
+		echo "[$nat_gateway_name] NAT gateway successfully created"
+	else
+		echo "[$nat_gateway_name] NAT gateway already exists"
+	fi
+}
+
+# The NAT gateway of the backend subnet: the web VMs' outbound traffic (cloud-init's package installation and the Azure
+# Monitor Agent's uploads) leaves through it
+create_nat_gateway "$NAT_GATEWAY_NAME" "$NAT_GATEWAY_PUBLIC_IP_NAME"
+
+# The NAT gateway of the consumer's default subnet: the client VM has no other way out, and its Azure Monitor Agent
+# needs one to reach Azure Monitor. A NAT gateway serves the subnets of a single virtual network, so each network has its
+# own.
+create_nat_gateway "$CLIENT_NAT_GATEWAY_NAME" "$CLIENT_NAT_GATEWAY_PUBLIC_IP_NAME"
 
 # The provider's virtual network: the backend subnet with the web VMs (and the load balancer's frontend), the Application
 # Gateway's own subnet, and the subnet of the private link NAT addresses, whose private link service network policies are
@@ -267,6 +303,15 @@ else
 	echo "[$CLIENT_VNET_NAME] virtual network already exists"
 fi
 
+echo "Associating the [$CLIENT_NAT_GATEWAY_NAME] NAT gateway with the [$CLIENT_SUBNET_NAME] subnet..."
+az network vnet subnet update \
+	--name "$CLIENT_SUBNET_NAME" \
+	--vnet-name "$CLIENT_VNET_NAME" \
+	--resource-group "$RESOURCE_GROUP_NAME" \
+	--nat-gateway "$CLIENT_NAT_GATEWAY_NAME" \
+	--only-show-errors \
+	--output none
+
 # Checked on its own, so a rerun creates it after a run that stopped right after the virtual network
 if ! resource_exists az network vnet subnet show --name "$BASTION_SUBNET_NAME" --vnet-name "$CLIENT_VNET_NAME" --resource-group "$RESOURCE_GROUP_NAME"; then
 	echo "Creating [$BASTION_SUBNET_NAME] subnet..."
@@ -279,6 +324,116 @@ if ! resource_exists az network vnet subnet show --name "$BASTION_SUBNET_NAME" -
 		--output none
 	echo "[$BASTION_SUBNET_NAME] subnet successfully created"
 fi
+
+# The Log Analytics workspace that receives the VMs' Syslog events, performance counters and heartbeats
+echo "Checking if [$LOG_ANALYTICS_WORKSPACE_NAME] Log Analytics workspace exists in the [$RESOURCE_GROUP_NAME] resource group..."
+if ! resource_exists az monitor log-analytics workspace show --workspace-name "$LOG_ANALYTICS_WORKSPACE_NAME" --resource-group "$RESOURCE_GROUP_NAME"; then
+	echo "Creating [$LOG_ANALYTICS_WORKSPACE_NAME] Log Analytics workspace..."
+	az monitor log-analytics workspace create \
+		--workspace-name "$LOG_ANALYTICS_WORKSPACE_NAME" \
+		--resource-group "$RESOURCE_GROUP_NAME" \
+		--location "$LOCATION" \
+		--sku "$LOG_ANALYTICS_SKU" \
+		--retention-time "$LOG_ANALYTICS_RETENTION_DAYS" \
+		--tags "${TAGS[@]}" \
+		--only-show-errors \
+		--output none
+	echo "[$LOG_ANALYTICS_WORKSPACE_NAME] Log Analytics workspace successfully created"
+else
+	echo "[$LOG_ANALYTICS_WORKSPACE_NAME] Log Analytics workspace already exists"
+fi
+LOG_ANALYTICS_WORKSPACE_ID=$(az monitor log-analytics workspace show \
+	--workspace-name "$LOG_ANALYTICS_WORKSPACE_NAME" \
+	--resource-group "$RESOURCE_GROUP_NAME" \
+	--query id \
+	--output tsv \
+	--only-show-errors | tr -d '\r')
+
+# The user-assigned managed identity of the Azure Monitor Agent. Every VM gets it, and the agent's settings name it, so
+# the agent signs in with it to fetch the data collection rules associated with its VM and to send their data. It needs
+# no role assignment: the association of a rule with the VM is what lets the agent use the rule.
+echo "Checking if [$MONITOR_AGENT_IDENTITY_NAME] managed identity exists in the [$RESOURCE_GROUP_NAME] resource group..."
+if ! resource_exists az identity show --name "$MONITOR_AGENT_IDENTITY_NAME" --resource-group "$RESOURCE_GROUP_NAME"; then
+	echo "Creating [$MONITOR_AGENT_IDENTITY_NAME] managed identity..."
+	az identity create \
+		--name "$MONITOR_AGENT_IDENTITY_NAME" \
+		--resource-group "$RESOURCE_GROUP_NAME" \
+		--location "$LOCATION" \
+		--tags "${TAGS[@]}" \
+		--only-show-errors \
+		--output none
+	echo "[$MONITOR_AGENT_IDENTITY_NAME] managed identity successfully created"
+else
+	echo "[$MONITOR_AGENT_IDENTITY_NAME] managed identity already exists"
+fi
+MONITOR_AGENT_IDENTITY_ID=$(az identity show \
+	--name "$MONITOR_AGENT_IDENTITY_NAME" \
+	--resource-group "$RESOURCE_GROUP_NAME" \
+	--query id \
+	--output tsv \
+	--only-show-errors | tr -d '\r')
+if [[ -z "$LOG_ANALYTICS_WORKSPACE_ID" || -z "$MONITOR_AGENT_IDENTITY_ID" ]]; then
+	echo "Failed to retrieve the resource id of the [$LOG_ANALYTICS_WORKSPACE_NAME] workspace or of the [$MONITOR_AGENT_IDENTITY_NAME] managed identity"
+	exit 1
+fi
+
+# az monitor data-collection comes from the monitor-control-service extension. Installed here rather than on first use,
+# where the Azure CLI would ask for consent on a terminal and the question would go to /dev/null with the rest of the
+# output.
+if ! az extension show --name monitor-control-service --only-show-errors --output none &>/dev/null; then
+	echo "Installing the [monitor-control-service] Azure CLI extension..."
+	az extension add --name monitor-control-service --only-show-errors
+fi
+
+# The data collection rule for Linux: the data sources of src/monitoring/data-sources.json (Syslog events, and
+# performance counters every 60 seconds) flow to the workspace as the Microsoft-Syslog and Microsoft-Perf streams.
+# Created or updated on every run, so the rule follows the file. The Azure CLI reads the rule's properties from the rule
+# file, and its kind and location from the command line.
+DATA_COLLECTION_RULE_FILE="$(mktemp)"
+trap 'rm -f "$DATA_COLLECTION_RULE_FILE"' EXIT
+cat >"$DATA_COLLECTION_RULE_FILE" <<RULE
+{
+  "properties": {
+    "description": "Syslog events and performance counters of the sample's Linux VMs",
+    "dataSources": $(cat "$DATA_SOURCES_FILE"),
+    "destinations": {
+      "logAnalytics": [
+        {
+          "name": "workspace",
+          "workspaceResourceId": "$LOG_ANALYTICS_WORKSPACE_ID"
+        }
+      ]
+    },
+    "dataFlows": [
+      {
+        "streams": ["Microsoft-Syslog", "Microsoft-Perf"],
+        "destinations": ["workspace"]
+      }
+    ]
+  }
+}
+RULE
+echo "Creating or updating [$DATA_COLLECTION_RULE_NAME] data collection rule..."
+az monitor data-collection rule create \
+	--name "$DATA_COLLECTION_RULE_NAME" \
+	--resource-group "$RESOURCE_GROUP_NAME" \
+	--location "$LOCATION" \
+	--kind Linux \
+	--rule-file "$(native_path "$DATA_COLLECTION_RULE_FILE")" \
+	--tags "${TAGS[@]}" \
+	--only-show-errors \
+	--output none
+DATA_COLLECTION_RULE_ID=$(az monitor data-collection rule show \
+	--name "$DATA_COLLECTION_RULE_NAME" \
+	--resource-group "$RESOURCE_GROUP_NAME" \
+	--query id \
+	--output tsv \
+	--only-show-errors | tr -d '\r')
+if [[ -z "$DATA_COLLECTION_RULE_ID" ]]; then
+	echo "Failed to retrieve the resource id of the [$DATA_COLLECTION_RULE_NAME] data collection rule"
+	exit 1
+fi
+echo "[$DATA_COLLECTION_RULE_NAME] data collection rule successfully created or updated"
 
 # The two web VMs, without a public IP address or a network security group of their own (the subnet's applies). Their
 # custom data is the cloud-init file that installs nginx and the Node.js app.
@@ -300,6 +455,7 @@ for WEB_VM_NAME in "${WEB_VM_NAMES[@]}"; do
 			--admin-username "$ADMIN_USERNAME" \
 			--ssh-key-values "$SSH_PUBLIC_KEY_FILE" \
 			--custom-data "$CLOUD_INIT_FILE" \
+			--assign-identity "$MONITOR_AGENT_IDENTITY_ID" \
 			--tags "${TAGS[@]}" \
 			--only-show-errors \
 			--output none
@@ -368,6 +524,7 @@ if ! resource_exists az vm show --name "$CLIENT_VM_NAME" --resource-group "$RESO
 		--admin-username "$ADMIN_USERNAME" \
 		--ssh-key-values "$SSH_PUBLIC_KEY_FILE" \
 		--custom-data "$CLIENT_CLOUD_INIT_FILE" \
+		--assign-identity "$MONITOR_AGENT_IDENTITY_ID" \
 		--tags "${TAGS[@]}" \
 		--only-show-errors \
 		--output none
@@ -375,6 +532,71 @@ if ! resource_exists az vm show --name "$CLIENT_VM_NAME" --resource-group "$RESO
 else
 	echo "[$CLIENT_VM_NAME] virtual machine already exists"
 fi
+
+# The Azure Monitor Agent on the three VMs, and on each VM the association with the data collection rule that tells the
+# agent what to collect and where to send it
+MONITOR_AGENT_SETTINGS="{\"authentication\":{\"managedIdentity\":{\"identifier-name\":\"mi_res_id\",\"identifier-value\":\"$MONITOR_AGENT_IDENTITY_ID\"}}}"
+MONITOR_AGENT_IDENTITY_ID_LOWER=$(lower "$MONITOR_AGENT_IDENTITY_ID")
+for VM_NAME in "${WEB_VM_NAMES[@]}" "$CLIENT_VM_NAME"; do
+	VM_ID=$(az vm show --name "$VM_NAME" --resource-group "$RESOURCE_GROUP_NAME" --query id --output tsv --only-show-errors | tr -d '\r')
+
+	# az vm create gives a new VM the agent's identity; a VM an older version of this sample created gets it here
+	ASSIGNED_IDENTITY_IDS=$(az vm show \
+		--name "$VM_NAME" \
+		--resource-group "$RESOURCE_GROUP_NAME" \
+		--query 'keys(identity.userAssignedIdentities || `{}`)' \
+		--output tsv \
+		--only-show-errors | tr -d '\r')
+	if ! grep -qxF "$MONITOR_AGENT_IDENTITY_ID_LOWER" <<<"$(lower "$ASSIGNED_IDENTITY_IDS")"; then
+		echo "Assigning the [$MONITOR_AGENT_IDENTITY_NAME] managed identity to the [$VM_NAME] virtual machine..."
+		az vm identity assign \
+			--name "$VM_NAME" \
+			--resource-group "$RESOURCE_GROUP_NAME" \
+			--identities "$MONITOR_AGENT_IDENTITY_ID" \
+			--only-show-errors \
+			--output none
+	fi
+
+	if ! resource_exists az monitor data-collection rule association show --name "$DATA_COLLECTION_RULE_ASSOCIATION_NAME" --resource "$VM_ID"; then
+		echo "Associating the [$DATA_COLLECTION_RULE_NAME] data collection rule with the [$VM_NAME] virtual machine..."
+		az monitor data-collection rule association create \
+			--name "$DATA_COLLECTION_RULE_ASSOCIATION_NAME" \
+			--rule-id "$DATA_COLLECTION_RULE_ID" \
+			--resource "$VM_ID" \
+			--only-show-errors \
+			--output none
+		echo "[$DATA_COLLECTION_RULE_NAME] data collection rule successfully associated with the [$VM_NAME] virtual machine"
+	else
+		echo "The [$DATA_COLLECTION_RULE_NAME] data collection rule is already associated with the [$VM_NAME] virtual machine"
+	fi
+
+	# The agent's settings name the identity it signs in with, by resource id. A rerun leaves an agent that succeeded with
+	# that identity alone.
+	MONITOR_AGENT_STATE=$(az vm extension show \
+		--name "$MONITOR_AGENT_EXTENSION_NAME" \
+		--vm-name "$VM_NAME" \
+		--resource-group "$RESOURCE_GROUP_NAME" \
+		--query "join('|', [provisioningState, settings.authentication.managedIdentity.\"identifier-value\" || ''])" \
+		--output tsv \
+		--only-show-errors 2>/dev/null | tr -d '\r' || true)
+	if [[ "$(lower "$MONITOR_AGENT_STATE")" != "succeeded|$MONITOR_AGENT_IDENTITY_ID_LOWER" ]]; then
+		echo "Setting the [$MONITOR_AGENT_EXTENSION_NAME] extension on the [$VM_NAME] virtual machine..."
+		az vm extension set \
+			--name "$MONITOR_AGENT_TYPE" \
+			--extension-instance-name "$MONITOR_AGENT_EXTENSION_NAME" \
+			--publisher "$MONITOR_AGENT_PUBLISHER" \
+			--version "$MONITOR_AGENT_VERSION" \
+			--enable-auto-upgrade true \
+			--vm-name "$VM_NAME" \
+			--resource-group "$RESOURCE_GROUP_NAME" \
+			--settings "$MONITOR_AGENT_SETTINGS" \
+			--only-show-errors \
+			--output none
+		echo "[$MONITOR_AGENT_EXTENSION_NAME] extension successfully set on the [$VM_NAME] virtual machine"
+	else
+		echo "[$MONITOR_AGENT_EXTENSION_NAME] extension already succeeded on the [$VM_NAME] virtual machine"
+	fi
+done
 
 if [[ "$FRONTEND_TYPE" == "ApplicationGateway" ]]; then
 	# The WAF policy of the gateway, in prevention mode with Microsoft's default rule set
