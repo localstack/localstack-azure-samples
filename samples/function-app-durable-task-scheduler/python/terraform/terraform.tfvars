@@ -1,0 +1,5 @@
+prefix        = "local"
+suffix        = "test"
+location      = "westeurope"
+scheduler_sku = "Consumption"
+task_hub_name = "orders"
